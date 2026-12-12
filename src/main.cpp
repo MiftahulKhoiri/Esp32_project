@@ -17,6 +17,7 @@
 // - Hostname unik (repeater-xxxxxx dari MAC) atau nama unit dari panel, plus mDNS: http://<nama>.local
 // - Watchdog: loop macet -> restart; internet putus -> sambung ulang, pindah sumber, restart (bisa diatur)
 // - Status lengkap: daftar klien, internet, RAM, suhu chip, daya pancar (bisa diatur), info firmware
+// - Update tarik dari server di Pi, alamat dicari otomatis (mDNS + diteruskan lewat rantai) atau manual (URL di panel, tombol "Cek update", cek berkala opsional, verifikasi sha256)
 // - Keamanan: token CSRF untuk semua POST, wajib ganti password admin bawaan,
 //   opsi "panel hanya dari sisi hotspot"
 
@@ -32,6 +33,7 @@
 #include <ESPmDNS.h>
 #include <esp_wifi.h>
 #include <esp_netif.h>
+#include <SHA2Builder.h>
 
 // FW_VERSION dan FW_BUILD diisi otomatis oleh scripts/versioning.py (versi + hash git + tanggal build)
 #ifndef FW_VERSION
@@ -52,6 +54,17 @@
 #define MY_CHIP_ID 2
 #else
 #define MY_CHIP_ID 0
+#endif
+
+// Nama env PlatformIO untuk chip ini (folder firmware di server update)
+#if CONFIG_IDF_TARGET_ESP32S3
+#define FW_ENV "esp32s3"
+#elif CONFIG_IDF_TARGET_ESP32C3
+#define FW_ENV "esp32c3"
+#elif CONFIG_IDF_TARGET_ESP32S2
+#define FW_ENV "esp32s2"
+#else
+#define FW_ENV "esp32"
 #endif
 
 #if CONFIG_IDF_TARGET_ESP32C3
@@ -98,6 +111,9 @@ struct Config {
   uint16_t wdRc;   // putus sekian menit -> sambung ulang sumber
   uint16_t wdSw;   // putus sekian menit -> pindah ke sumber cadangan
   uint16_t wdRs;   // putus sekian menit -> restart (dengan jeda yang makin panjang)
+  // Update tarik dari server di Pi
+  String updUrl;   // mis. http://192.168.43.10:8070 (kosong = mati)
+  uint16_t updAuto; // cek & pasang otomatis tiap sekian jam (0 = hanya manual)
 } cfg;
 
 Preferences prefs;
@@ -143,6 +159,20 @@ bool otaFirstChunk = false;
 String otaErr;
 volatile bool otaPending = false;  // firmware ini baru dipasang lewat OTA dan belum terbukti sehat
 bool otaRolledBack = false;        // firmware terakhir gagal dan sudah dikembalikan
+String otaBadVer;                  // versi yang pernah di-rollback (tidak dipasang ulang otomatis)
+
+// Update tarik (pull) dari server di Pi
+enum PullState { PULL_IDLE, PULL_CHECKING, PULL_DOWNLOADING, PULL_DONE, PULL_ERROR };
+volatile PullState pullState = PULL_IDLE;
+volatile bool pullInstall = false;   // true = pasang kalau ada versi baru, false = cek saja
+volatile int pullProgress = 0;       // persen unduhan
+// Ditulis dari tugas pull dan dibaca dari loop(): pakai buffer tetap (bukan String) supaya aman antar-tugas
+char pullMsg[160] = "-";             // hasil cek/pasang terakhir (untuk panel)
+char pullNewVer[48] = "";            // versi di server pada cek terakhir
+unsigned long pullLastAt = 0;
+// URL server update hasil pencarian otomatis (mDNS atau dari unit di atas lewat /updsrv)
+char updFound[104] = "";
+char updFoundVia[24] = "-";
 
 // ---------- Util ----------
 bool timeBefore(unsigned long until) { return until && (long)(until - millis()) > 0; }
@@ -208,6 +238,8 @@ void loadConfig() {
   cfg.wdRc = prefs.getUShort("wd_rc", 2);
   cfg.wdSw = prefs.getUShort("wd_sw", 5);
   cfg.wdRs = prefs.getUShort("wd_rs", 15);
+  cfg.updUrl = prefs.getString("upd_url", "");
+  cfg.updAuto = prefs.getUShort("upd_auto", 0);
   prefs.end();
 }
 
@@ -229,6 +261,8 @@ void saveConfig() {
   prefs.putUShort("wd_rc", cfg.wdRc);
   prefs.putUShort("wd_sw", cfg.wdSw);
   prefs.putUShort("wd_rs", cfg.wdRs);
+  prefs.putString("upd_url", cfg.updUrl);
+  prefs.putUShort("upd_auto", cfg.updAuto);
   prefs.end();
 }
 
@@ -352,6 +386,7 @@ void otaBootCheck() {
   Preferences p;
   p.begin("ota", false);
   otaRolledBack = p.getBool("rb", false);
+  otaBadVer = p.getString("badver", "");
   String newL = p.getString("new", "");
   String prevL = p.getString("prev", "");
   if (newL.length()) {
@@ -362,6 +397,7 @@ void otaBootCheck() {
       if (t > OTA_MAX_TRIES) {
         const esp_partition_t *old =
             esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, prevL.c_str());
+        p.putString("badver", p.getString("newver", ""));
         p.remove("new");
         p.remove("try");
         p.putBool("rb", true);
@@ -384,12 +420,27 @@ void otaBootCheck() {
   p.end();
 }
 
+// Dipanggil setelah Update.end() berhasil: catat partisi lama/baru untuk rollback otomatis.
+void otaMarkPending(const String &newVer) {
+  const esp_partition_t *run = esp_ota_get_running_partition();
+  const esp_partition_t *nxt = esp_ota_get_boot_partition();
+  if (!run || !nxt || run == nxt) return;
+  Preferences p;
+  p.begin("ota", false);
+  p.putString("prev", run->label);
+  p.putString("new", nxt->label);
+  p.putString("newver", newVer);
+  p.putUChar("try", 0);
+  p.end();
+}
+
 void otaConfirm() {
   Preferences p;
   p.begin("ota", false);
   p.remove("new");
   p.remove("try");
   p.remove("prev");
+  p.remove("newver");
   p.putBool("rb", false);
   p.end();
   otaPending = false;
@@ -455,6 +506,232 @@ void inetTask(void *) {
     }
     vTaskDelay(pdMS_TO_TICKS((uint32_t)iv * 1000));
   }
+}
+
+// ---------- Update tarik (pull) dari server di Pi ----------
+// Server menyajikan <url>/<env>/manifest.txt (baris key=value: version, size, sha256, chip_id)
+// dan <url>/<env>/firmware.bin. ESP32 yang menyambung keluar, jadi bekerja juga di unit yang di belakang NAT.
+// URL yang dipakai: isian manual di panel kalau ada, kalau tidak hasil pencarian otomatis.
+String updBase() {
+  String u = cfg.updUrl.length() ? cfg.updUrl : String(updFound);
+  u.trim();
+  while (u.endsWith("/")) u.remove(u.length() - 1);
+  return u;
+}
+
+String kvGet(const String &body, const char *key) {
+  String k = String(key) + "=";
+  int i = 0;
+  while (i < (int)body.length()) {
+    int e = body.indexOf('\n', i);
+    if (e < 0) e = body.length();
+    String line = body.substring(i, e);
+    line.trim();
+    if (line.startsWith(k)) return line.substring(k.length());
+    i = e + 1;
+  }
+  return "";
+}
+
+// ---------- Pencarian otomatis server update ----------
+// 1) mDNS di sisi WiFi sumber: layanan _esp32ota._tcp (dipasang ota_server.py di Pi),
+//    lalu nama host raspberrypi.local port 8070. Ini berhasil di unit yang langsung tersambung ke "Ap".
+// 2) Kalau gagal: tanya unit di atas (gateway) lewat GET /updsrv. Unit di belakang NAT tidak bisa
+//    melihat mDNS jaringan "Ap", jadi URL diteruskan turun lewat rantai.
+#define OTA_MDNS_HOST "raspberrypi"
+#define OTA_PORT 8070
+
+bool validUrl(const String &u) { return u.startsWith("http://") && u.length() < sizeof(updFound) && u.indexOf(' ') < 0 && u.indexOf('<') < 0; }
+
+void setFound(const String &u, const char *via) {
+  strlcpy(updFound, u.c_str(), sizeof(updFound));
+  strlcpy(updFoundVia, via, sizeof(updFoundVia));
+}
+
+bool discoverUpdateServer() {
+  int n = MDNS.queryService("esp32ota", "tcp");
+  for (int i = 0; i < n; i++) {
+    IPAddress ip = MDNS.address(i);
+    if (ip == IPAddress(0, 0, 0, 0) || inApSubnet(ip)) continue;
+    setFound("http://" + ip.toString() + ":" + String(MDNS.port(i)), "mDNS layanan");
+    return true;
+  }
+  IPAddress h = MDNS.queryHost(OTA_MDNS_HOST, 2000);
+  if (h != IPAddress(0, 0, 0, 0) && !inApSubnet(h)) {
+    setFound("http://" + h.toString() + ":" + String(OTA_PORT), "mDNS " OTA_MDNS_HOST ".local");
+    return true;
+  }
+  HTTPClient http;
+  http.setConnectTimeout(2000);
+  http.setTimeout(2000);
+  if (http.begin("http://" + WiFi.gatewayIP().toString() + "/updsrv")) {
+    if (http.GET() == 200) {
+      String u = http.getString();
+      u.trim();
+      if (validUrl(u)) {
+        http.end();
+        setFound(u, "unit di atas");
+        return true;
+      }
+    }
+    http.end();
+  }
+  return false;
+}
+
+void discoverTask(void *) {
+  vTaskDelay(pdMS_TO_TICKS(20000));
+  for (;;) {
+    bool ok = false;
+    if (staUp && WiFi.status() == WL_CONNECTED) ok = discoverUpdateServer();
+    // Ketemu: segarkan tiap 10 menit (IP Pi bisa berubah). Belum: coba lagi tiap 1 menit.
+    vTaskDelay(pdMS_TO_TICKS(ok ? 600000 : 60000));
+  }
+}
+
+void setPullMsg(const String &m) { strlcpy(pullMsg, m.c_str(), sizeof(pullMsg)); }
+
+void pullFinish(PullState st, const String &msg) {
+  setPullMsg(msg);
+  pullLastAt = millis();
+  pullState = st;
+  Serial.printf("[PULL] %s\n", pullMsg);
+}
+
+void doPull() {
+  String base = updBase();
+  bool install = pullInstall;
+  HTTPClient http;
+  http.setConnectTimeout(5000);
+  http.setTimeout(8000);
+  // 1) Manifest
+  if (!http.begin(base + "/" FW_ENV "/manifest.txt")) { pullFinish(PULL_ERROR, "URL server update tidak valid"); return; }
+  int code = http.GET();
+  if (code != 200) {
+    http.end();
+    if (!cfg.updUrl.length()) setFound("", "-");  // hasil pencarian kedaluwarsa, cari ulang
+    pullFinish(PULL_ERROR, "Server update tidak menjawab (" + (code < 0 ? HTTPClient::errorToString(code) : String("HTTP " + String(code))) + ")");
+    return;
+  }
+  String man = http.getString();
+  http.end();
+  String ver = kvGet(man, "version"), sha = kvGet(man, "sha256");
+  long size = kvGet(man, "size").toInt();
+  long chip = kvGet(man, "chip_id").length() ? kvGet(man, "chip_id").toInt() : -1;
+  sha.toLowerCase();
+  strlcpy(pullNewVer, ver.c_str(), sizeof(pullNewVer));
+  if (!ver.length() || size <= 0 || sha.length() != 64) { pullFinish(PULL_ERROR, "Manifest tidak lengkap"); return; }
+  if (chip >= 0 && chip != MY_CHIP_ID) { pullFinish(PULL_ERROR, "Manifest untuk chip lain (ID " + String(chip) + ")"); return; }
+  if (ver == FW_VERSION) { pullFinish(PULL_DONE, "Sudah versi terbaru (v" + ver + ")"); return; }
+  if (!install) { pullFinish(PULL_DONE, "Versi baru tersedia: v" + ver); return; }
+  const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
+  if (!slot || (uint32_t)size > slot->size) { pullFinish(PULL_ERROR, "Firmware terlalu besar untuk slot OTA"); return; }
+
+  // 2) Unduh + tulis ke slot lain, hitung sha256 sambil jalan
+  pullState = PULL_DOWNLOADING;
+  pullProgress = 0;
+  if (!http.begin(base + "/" FW_ENV "/firmware.bin")) { pullFinish(PULL_ERROR, "URL firmware tidak valid"); return; }
+  code = http.GET();
+  if (code != 200 || http.getSize() != size) {
+    http.end();
+    pullFinish(PULL_ERROR, "Unduh firmware gagal (HTTP " + String(code) + ", ukuran " + String(http.getSize()) + ")");
+    return;
+  }
+  if (!Update.begin(size, U_FLASH)) {
+    http.end();
+    pullFinish(PULL_ERROR, String("Update.begin gagal: ") + Update.errorString());
+    return;
+  }
+  SHA256Builder sh;
+  sh.begin();
+  WiFiClient *s = http.getStreamPtr();
+  static uint8_t buf[2048];
+  long got = 0;
+  String err;
+  unsigned long lastData = millis();
+  while (got < size && http.connected()) {
+    size_t avail = s->available();
+    if (!avail) {
+      if (millis() - lastData > 15000) { err = "Unduhan berhenti (timeout)"; break; }
+      vTaskDelay(pdMS_TO_TICKS(5));
+      continue;
+    }
+    int n = s->readBytes(buf, avail > sizeof(buf) ? sizeof(buf) : avail);
+    if (n <= 0) continue;
+    lastData = millis();
+    if (got == 0) {  // cek header image sebelum menulis apa pun
+      if (n < 16 || buf[0] != 0xE9) { err = "File di server bukan firmware aplikasi ESP"; break; }
+      uint16_t c = buf[12] | (buf[13] << 8);
+      if (c != MY_CHIP_ID) { err = "Firmware di server untuk chip lain (ID " + String(c) + ")"; break; }
+    }
+    sh.add(buf, n);
+    if (Update.write(buf, n) != (size_t)n) { err = String("Tulis flash gagal: ") + Update.errorString(); break; }
+    got += n;
+    pullProgress = got * 100 / size;
+  }
+  http.end();
+  uint8_t dig[32];
+  sh.calculate();
+  sh.getBytes(dig);
+  if (!err.length() && got != size) err = "Unduhan tidak lengkap (" + String(got) + " dari " + String(size) + " byte)";
+  if (!err.length()) {
+    char hex[65];
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", dig[i]);
+    if (sha != hex) err = "SHA256 tidak cocok, file rusak atau berubah";
+  }
+  if (err.length()) {
+    Update.abort();
+    pullFinish(PULL_ERROR, err + ". Firmware lama tetap dipakai.");
+    return;
+  }
+  if (!Update.end(true)) { pullFinish(PULL_ERROR, String("Update.end gagal: ") + Update.errorString()); return; }
+  otaMarkPending(ver);
+  pullFinish(PULL_DONE, "v" + ver + " terpasang, restart...");
+  restartAt = millis() + 1500;
+}
+
+void pullTask(void *) {
+  doPull();  // fungsi terpisah supaya objek lokal (HTTPClient, String) dibersihkan sebelum tugas dihapus
+  vTaskDelete(NULL);
+}
+
+// Mulai cek/pasang di tugas terpisah. Kembalikan false kalau tidak bisa dimulai.
+bool startPull(bool install) {
+  if (pullState == PULL_CHECKING || pullState == PULL_DOWNLOADING) return false;
+  if (!updBase().startsWith("http://")) {
+    pullFinish(PULL_ERROR, "Server update belum ditemukan. Pastikan server di Pi jalan, tunggu 1 menit, atau isi URL manual.");
+    return false;
+  }
+  if (!staUp) {
+    pullFinish(PULL_ERROR, "Belum tersambung ke WiFi sumber");
+    return false;
+  }
+  pullInstall = install;
+  pullState = PULL_CHECKING;
+  setPullMsg(install ? "Memeriksa dan memasang..." : "Memeriksa...");
+  return xTaskCreate(pullTask, "ota_pull", 8192, nullptr, 1, nullptr) == pdPASS;
+}
+
+// Cek otomatis berkala (kalau diatur). Versi yang pernah gagal (rollback) tidak dipasang ulang.
+void autoPull() {
+  static unsigned long last = 0;
+  static bool checking = false;
+  if (!cfg.updAuto || otaPending) return;
+  unsigned long iv = (unsigned long)cfg.updAuto * 3600000UL;
+  if (checking) {
+    String nv = pullNewVer;
+    if (pullState == PULL_DONE && nv.length() && nv != FW_VERSION && nv != otaBadVer &&
+        String(pullMsg).startsWith("Versi baru")) {
+      checking = false;
+      startPull(true);
+    } else if (pullState == PULL_DONE || pullState == PULL_ERROR) {
+      checking = false;
+    }
+    return;
+  }
+  if (!staUp || !inetOk || millis() - last < iv || millis() < 5UL * 60000UL) return;
+  last = millis();
+  if (startPull(false)) checking = true;
 }
 
 // ---------- Pengelola WiFi sumber ----------
@@ -747,13 +1024,25 @@ Jeda restart berlipat (x2, x4, x8) kalau internet tetap putus, supaya unit tidak
 <label>Sambung ulang sumber setelah putus (menit)</label><input name="wd_rc" type="number" min="0" max="1440" value="%WD_RC%" required>
 <label>Pindah ke sumber cadangan setelah (menit)</label><input name="wd_sw" type="number" min="0" max="1440" value="%WD_SW%" required>
 <label>Restart setelah (menit)</label><input name="wd_rs" type="number" min="0" max="1440" value="%WD_RS%" required>
+<h2 style="margin-top:20px">Server update</h2>
+<label>URL server update manual <small>(kosongkan = cari otomatis lewat mDNS / unit di atas; isi mis. http://192.168.43.10:8070 kalau pencarian gagal)</small></label>
+<input name="upd_url" value="%UPD_URL%" maxlength="100" autocomplete="off" inputmode="url">
+<label>Cek &amp; pasang otomatis tiap (jam, 0 = hanya manual)</label>
+<input name="upd_auto" type="number" min="0" max="720" value="%UPD_AUTO%" required>
 <h2 style="margin-top:20px">Panel admin</h2>
 <label>Password admin baru <small>(user: admin, min. 8 karakter, kosongkan = tetap)</small></label>
 <input name="admin_pass" type="password" maxlength="63" autocomplete="new-password">
 <label><input type="checkbox" name="ap_only" value="1" %AP_ONLY%>Panel hanya bisa dibuka dari sisi hotspot
 <small>(dari jaringan sumber ditolak; unit di belakang rantai tetap bisa diatur lewat hotspot unit berikutnya)</small></label>
 <button type="submit">Simpan &amp; restart</button></form></div>
-<div class="card"><h2>Update firmware</h2>
+<div class="card"><h2>Update dari server (Pi)</h2>
+<small>ESP32 mengunduh firmware dari server update di Pi. Alamat Pi dicari otomatis (mDNS di jaringan "Ap",
+lalu diteruskan ke unit-unit di belakang rantai). Bekerja juga untuk unit di belakang NAT.
+Versi yang pernah gagal (rollback) tidak dipasang ulang otomatis.</small>
+<table style="margin-top:8px"><tr><td>Server</td><td id="uu">-</td></tr><tr><td>Hasil terakhir</td><td id="ur">-</td></tr></table>
+<button type="button" class="sec" onclick="pull(0)">Cek update</button>
+<button type="button" onclick="pull(1)">Pasang dari server</button></div>
+<div class="card"><h2>Unggah firmware manual</h2>
 <small>Pilih file <b>firmware.bin</b> (bukan firmware.factory.bin) dari folder .pio/build/&lt;env&gt;/. Pengaturan tidak hilang.
 Kalau firmware baru tidak sehat dalam 3 kali boot, unit otomatis kembali ke firmware lama.</small>
 <input type="file" id="fw" accept=".bin" style="margin-top:10px">
@@ -779,6 +1068,8 @@ r.push(['Uptime',fmt(j.up)+' <small>(reset: '+e(j.reset)+')</small>'],['RAM beba
 if(j.ota=='pending')r.push(['Firmware','<span class=warn>Baru dipasang, sedang diuji</span>']);
 if(j.ota=='rollback')r.push(['Firmware','<span class=bad>Update terakhir gagal, sudah kembali ke firmware lama</span>']);
 $('st').innerHTML=r.map(x=>'<tr><td>'+x[0]+'</td><td>'+x[1]+'</td></tr>').join('');
+$('uu').innerHTML=j.upd_url?e(j.upd_url)+' <small>('+e(j.upd_via)+')</small>':'<small>belum ditemukan</small>';
+$('ur').innerHTML=e(j.pull_msg)+(j.pull_st=='dl'?' '+j.pull_pct+'%':'')+(j.pull_age>=0?' <small>('+fmt(j.pull_age)+' lalu)</small>':'');
 $('cl').innerHTML=j.cl.length?'<tr><td>MAC</td><td>IP</td><td>Sinyal</td></tr>'+j.cl.map(c=>'<tr><td>'+c.m+'</td><td>'+(c.i||'-')+'</td><td>'+c.r+' dBm</td></tr>').join(''):'<tr><td>Belum ada klien</td></tr>'}catch(x){}}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function scan(){const b=$('sb');b.disabled=true;b.textContent='Memindai...';$('sl').innerHTML='';
@@ -797,6 +1088,9 @@ x.onload=()=>{if(x.status==200){$('um').innerHTML='<span class=ok>Berhasil.</spa
 else{$('um').innerHTML='<span class=bad>Gagal:</span> '+e(x.responseText.replace(/<[^>]*>/g,' '));$('ub').disabled=false}};
 x.onerror=()=>{$('um').innerHTML='<span class=bad>Koneksi terputus saat mengunggah.</span>';$('ub').disabled=false};
 x.open('POST','/update');x.setRequestHeader('X-CSRF-Token',CSRF);x.setRequestHeader('X-FW-Size',f.size);x.send(fd)}
+async function pull(i){if(i&&!confirm('Unduh dan pasang firmware dari server? Unit akan restart.'))return;
+$('ur').textContent='Memulai...';try{const r=await fetch('/pull',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:'install='+i});
+$('ur').textContent=await r.text();setTimeout(st,1500)}catch(x){$('ur').textContent='Gagal menghubungi unit'}}
 st();setInterval(st,5000);
 </script></body></html>)HTML";
 
@@ -867,6 +1161,8 @@ void sendPage(const char *page) {
   p.replace("%WD_RC%", String(cfg.wdRc));
   p.replace("%WD_SW%", String(cfg.wdSw));
   p.replace("%WD_RS%", String(cfg.wdRs));
+  p.replace("%UPD_URL%", htmlEsc(cfg.updUrl));
+  p.replace("%UPD_AUTO%", String(cfg.updAuto));
   {
     static const uint8_t lv[] = {78, 76, 74, 68, 60, 52, 44, 34, 28, 20, 8};
     String o;
@@ -975,6 +1271,13 @@ void handleStatus() {
   j += ",\"wd_age\":" + String(wdLastActionAt ? (long)((millis() - wdLastActionAt) / 1000) : -1L);
   j += ",\"reset\":\"" + resetReasonStr() + "\"";
   j += ",\"cl\":" + clientsJson();
+  j += ",\"pull_msg\":\"" + jsonEsc(String(pullMsg)) + "\"";
+  j += ",\"pull_st\":\"" + String(pullState == PULL_DOWNLOADING ? "dl" : pullState == PULL_CHECKING ? "chk" : "idle") + "\"";
+  j += ",\"pull_pct\":" + String(pullProgress);
+  j += ",\"pull_age\":" + String(pullLastAt ? (long)((millis() - pullLastAt) / 1000) : -1L);
+  j += ",\"env\":\"" FW_ENV "\"";
+  j += ",\"upd_url\":\"" + jsonEsc(updBase()) + "\"";
+  j += ",\"upd_via\":\"" + String(cfg.updUrl.length() ? "manual" : updFoundVia) + "\"";
   j += ",\"fw\":\"" FW_VERSION "\"";
   j += ",\"build\":\"" FW_BUILD "\"";
   j += ",\"chip\":\"" + String(ESP.getChipModel()) + "\"";
@@ -1040,6 +1343,15 @@ void handleChain() {
   server.send(200, "text/plain", c);
 }
 
+// URL server update yang diketahui unit ini, untuk unit di belakangnya. Tanpa login, hanya dari sisi hotspot,
+// isinya hanya alamat server firmware (tidak ada data rahasia).
+void handleUpdSrv() {
+  if (!inApSubnet(server.client().remoteIP())) return server.send(403, "text/plain", "");
+  String u = updBase();
+  if (!u.length()) return server.send(404, "text/plain", "");
+  server.send(200, "text/plain", u);
+}
+
 void handleSave() {
   if (!checkReady() || !checkCsrf()) return;
   String ss[MAX_SRC], sp[MAX_SRC];
@@ -1057,6 +1369,9 @@ void handleSave() {
   long txPow = server.arg("tx_pow").toInt();
   long wdInt = server.arg("wd_int").toInt(), wdRc = server.arg("wd_rc").toInt();
   long wdSw = server.arg("wd_sw").toInt(), wdRs = server.arg("wd_rs").toInt();
+  String updUrl = server.arg("upd_url");
+  long updAuto = server.arg("upd_auto").toInt();
+  updUrl.trim();
   String unitName = server.arg("unit_name");
   unitName.trim();
   unitName.toLowerCase();
@@ -1074,6 +1389,9 @@ void handleSave() {
     return sendMsg("Gagal", "Interval cek internet 10-3600 detik, atau 0 untuk mematikan.", 0);
   if (wdRc < 0 || wdRc > 1440 || wdSw < 0 || wdSw > 1440 || wdRs < 0 || wdRs > 1440)
     return sendMsg("Gagal", "Waktu tahap watchdog harus 0-1440 menit.", 0);
+  if (updUrl.length() && (!updUrl.startsWith("http://") || updUrl.length() > 100 || updUrl.indexOf(' ') >= 0))
+    return sendMsg("Gagal", "URL server update harus diawali http:// (mis. http://192.168.43.10:8070).", 0);
+  if (updAuto < 0 || updAuto > 720) return sendMsg("Gagal", "Interval update otomatis 0-720 jam.", 0);
   if (unitName.length() && !validUnitName(unitName))
     return sendMsg("Gagal", "Nama unit hanya boleh huruf kecil, angka, dan minus (1-32 karakter, tidak diawali/diakhiri minus).", 0);
   for (int i = 0; i < MAX_SRC; i++) {
@@ -1125,6 +1443,8 @@ void handleSave() {
   cfg.wdRc = wdRc;
   cfg.wdSw = wdSw;
   cfg.wdRs = wdRs;
+  cfg.updUrl = updUrl;
+  cfg.updAuto = updAuto;
   saveConfig();
 
   sendMsg("Tersimpan", "ESP32 akan restart. Sambungkan lagi ke hotspot <b>" + htmlEsc(cfg.apSsid) +
@@ -1143,6 +1463,10 @@ void handleUpdateUpload() {
                 server.authenticate("admin", cfg.adminPass.c_str()) && !defaultAdminPass() &&
                 server.header("X-CSRF-Token") == csrfToken;
     if (!otaAuthed) return;
+    if (pullState == PULL_CHECKING || pullState == PULL_DOWNLOADING) {
+      otaErr = "Sedang mengunduh update dari server, coba lagi nanti";
+      return;
+    }
     Serial.printf("[OTA] Mulai: %s\n", u.filename.c_str());
     // Cek ukuran sebelum menulis (header X-FW-Size dikirim panel dan skrip Pi)
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
@@ -1195,19 +1519,17 @@ void handleUpdateDone() {
   }
   if (!Update.isFinished()) return sendMsg("Update gagal", "File firmware tidak lengkap.", 0, 500);
 
-  // Catat partisi lama dan baru untuk rollback otomatis
-  const esp_partition_t *run = esp_ota_get_running_partition();
-  const esp_partition_t *nxt = esp_ota_get_boot_partition();
-  if (run && nxt && run != nxt) {
-    Preferences p;
-    p.begin("ota", false);
-    p.putString("prev", run->label);
-    p.putString("new", nxt->label);
-    p.putUChar("try", 0);
-    p.end();
-  }
+  otaMarkPending("");  // catat partisi lama dan baru untuk rollback otomatis
   sendMsg("Update berhasil", "ESP32 restart dengan firmware baru...", 20);
   restartAt = millis() + 1500;
+}
+
+// POST /pull  (install=0 cek saja, install=1 pasang kalau ada versi baru)
+void handlePull() {
+  if (!checkReady() || !checkCsrf()) return;
+  bool install = server.arg("install") == "1";
+  if (startPull(install)) server.send(200, "text/plain; charset=utf-8", install ? "Memeriksa dan memasang..." : "Memeriksa...");
+  else server.send(409, "text/plain; charset=utf-8", String(pullMsg));
 }
 
 void handleReboot() {
@@ -1236,6 +1558,8 @@ void startWeb() {
   server.on("/chain", HTTP_GET, handleChain);
   server.on("/save", HTTP_POST, handleSave);
   server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
+  server.on("/pull", HTTP_POST, handlePull);
+  server.on("/updsrv", HTTP_GET, handleUpdSrv);
   server.on("/reboot", HTTP_POST, handleReboot);
   server.on("/reset", HTTP_POST, handleReset);
   server.onNotFound([]() {
@@ -1270,6 +1594,7 @@ void setup() {
   loopBeat = millis();
   xTaskCreate(systemTask, "sys_wd", 6144, nullptr, 1, nullptr);
   xTaskCreate(inetTask, "inet_chk", 4096, nullptr, 1, nullptr);
+  xTaskCreate(discoverTask, "ota_find", 6144, nullptr, 1, nullptr);
   Serial.printf("[WEB] Panel: %s  (user admin), ID unit %s\n", panelUrl().c_str(), myId.c_str());
 }
 
@@ -1280,6 +1605,7 @@ void loop() {
   manageSta();
   handleBgScan();
   recoverInternet();
+  autoPull();
 
   if (restartAt && millis() > restartAt) ESP.restart();
 

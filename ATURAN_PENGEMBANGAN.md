@@ -40,6 +40,18 @@ Terakhir diperbarui: 12 Desember 2026 (firmware v2.0.0).
   dan **ukuran** tidak boleh melebihi slot OTA.
 - Unggah OTA wajib lolos **Basic Auth + token CSRF** (header `X-CSRF-Token`) dan tunduk pada opsi
   "panel hanya dari sisi hotspot".
+- **Cara update utama: tarik (pull) dari server di Pi.** Pi tetap tersambung ke hotspot HP "Ap" dan
+  **tidak boleh** pindah ke hotspot ESP32 (pemilik bisa kehilangan akses ke Pi). Pi menjalankan
+  `tools/ota_server.py` (layanan user `esp32-ota.service`, port 8070) yang menyajikan
+  `<env>/manifest.txt` + `<env>/firmware.bin` dan mengumumkan mDNS `_esp32ota._tcp`.
+  ESP32 menyambung keluar ke Pi, jadi unit di belakang NAT rantai juga bisa update.
+- **Alamat server dicari otomatis**, tanpa IP tetap: unit yang langsung tersambung ke "Ap" memakai mDNS
+  (layanan `_esp32ota._tcp`, lalu `raspberrypi.local:8070`); unit di belakangnya bertanya ke unit di atas
+  lewat `GET /updsrv` (tanpa login, hanya dari sisi hotspot, isinya hanya URL server). Kolom URL manual di panel
+  tetap ada sebagai cadangan. Jangan memasang IP statis di Pi: subnet hotspot Android bisa berubah.
+- Firmware dari server diverifikasi: ID chip di manifest dan di header image, ukuran slot, dan **SHA256**.
+  Versi yang pernah di-rollback tidak dipasang ulang oleh cek otomatis.
+- Halaman unggah manual di panel tetap dipertahankan (untuk update dari HP).
 - Unit dengan firmware lama (v1, tanpa OTA) harus di-flash **sekali lewat USB** dulu
   (`pio run -e esp32 -t upload`). Setelah itu update lewat jaringan.
 - Kalau unit pernah di-update lewat OTA lalu ingin di-flash lewat USB, gunakan flash penuh
@@ -51,8 +63,11 @@ Terakhir diperbarui: 12 Desember 2026 (firmware v2.0.0).
 - Firmware baru **diuji dulu di satu unit** (sebaiknya unit paling dekat dengan Pi atau unit cadangan),
   dibiarkan berjalan minimal 10 menit dan dicek: internet lewat hotspot jalan, panel bisa dibuka,
   status `ota` = `ok`. Baru setelah itu dipasang ke kelima unit.
-- Saat update berantai lewat `ota_update.sh`, urutkan IP dari unit **terjauh** dari Pi ke unit
-  tempat Pi tersambung.
+- Alur rilis: commit -> `bash tools/ota_publish.sh esp32` -> di panel SATU unit tekan "Pasang dari server" ->
+  tunggu status `ota` = `ok` dan uji 10 menit -> baru unit lain (manual dari panel masing-masing, atau aktifkan
+  cek otomatis berkala).
+- Cek otomatis berkala bawaannya **mati** (0 jam). Kalau diaktifkan, ingat semua unit bisa update tanpa
+  ditunggui; hanya terbitkan firmware yang sudah lolos uji di satu unit.
 
 ## 6. Keamanan panel
 
@@ -88,6 +103,11 @@ Terakhir diperbarui: 12 Desember 2026 (firmware v2.0.0).
 - Sumber skrip ada di folder `tools/` di repo ini (ikut git). Salinan yang dijalankan ada di `~/esp32-tools/`.
   Kalau skrip diubah, ubah yang di `tools/`, commit, lalu salin ke `~/esp32-tools/`.
 - `~/esp32-tools/update_app.sh`: flash aplikasi lewat USB (pengaturan aman).
-- `~/esp32-tools/ota_update.sh`: update lewat jaringan, memilih firmware sesuai chip, melewati unit yang
-  versinya sama, menunggu unit kembali dan memastikan versinya berubah.
-- Skrip yang butuh `sudo` (misalnya `~/Claude/skrip/esp32_wifi_pi5.sh`) hanya dijalankan setelah pemilik setuju.
+- `tools/ota_publish.sh [env...]`: build lalu terbitkan firmware ke `~/esp32-ota` (menolak build `-dirty`
+  kecuali `-f`).
+- `tools/ota_server.py` + `tools/esp32-ota.service`: server update (layanan user, tanpa sudo).
+  Pasang: salin service ke `~/.config/systemd/user/`, lalu `systemctl --user enable --now esp32-ota.service`.
+- `~/esp32-tools/ota_update.sh`: dorong (push) firmware ke unit yang bisa dijangkau langsung dari Pi
+  (biasanya hanya unit 1 lewat IP-nya di jaringan "Ap"). Cadangan saja; cara utama adalah pull.
+- **Dibatalkan:** `~/Claude/skrip/esp32_wifi_pi5.sh` (profil WiFi ESP32 di Pi). Pi tidak boleh pindah dari "Ap".
+- Skrip yang butuh `sudo` hanya dijalankan setelah pemilik setuju.

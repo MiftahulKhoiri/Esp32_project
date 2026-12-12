@@ -1,0 +1,11 @@
+[Unit]
+Description=Server update firmware ESP32 repeater (HTTP 8070 + mDNS _esp32ota._tcp)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/esp32_repeater/tools/ota_server.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

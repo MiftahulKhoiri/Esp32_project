@@ -215,30 +215,35 @@ String randomHex(int bytes) {
 }
 
 // ---------- Konfigurasi ----------
+// Baca string NVS tanpa log error kalau kuncinya belum ada
+String nvsStr(Preferences &p, const char *k, const char *def = "") {
+  return p.isKey(k) ? p.getString(k, def) : String(def);
+}
+
 String keyS(int i) { return i == 0 ? String("sta_ssid") : "sta_ssid" + String(i + 1); }
 String keyP(int i) { return i == 0 ? String("sta_pass") : "sta_pass" + String(i + 1); }
 
 void loadConfig() {
   prefs.begin("rep", false);  // rw: buat namespace kalau belum ada
   for (int i = 0; i < MAX_SRC; i++) {
-    cfg.srcSsid[i] = prefs.getString(keyS(i).c_str(), "");
-    cfg.srcPass[i] = prefs.getString(keyP(i).c_str(), "");
+    cfg.srcSsid[i] = nvsStr(prefs, keyS(i).c_str(), "");
+    cfg.srcPass[i] = nvsStr(prefs, keyP(i).c_str(), "");
   }
-  cfg.apSsid = prefs.getString("ap_ssid", DEF_AP_SSID);
-  cfg.apPass = prefs.getString("ap_pass", DEF_AP_PASS);
+  cfg.apSsid = nvsStr(prefs, "ap_ssid", DEF_AP_SSID);
+  cfg.apPass = nvsStr(prefs, "ap_pass", DEF_AP_PASS);
   if (prefs.isKey("ap_ip")) cfg.apIpU = prefs.getUInt("ap_ip");
   else cfg.apIpU = (uint32_t)IPAddress(10, 10, prefs.isKey("ap_net") ? prefs.getUChar("ap_net", 10) : 10, 1);
-  cfg.adminPass = prefs.getString("admin_pass", DEF_ADMIN_PASS);
+  cfg.adminPass = nvsStr(prefs, "admin_pass", DEF_ADMIN_PASS);
   cfg.maxCli = prefs.getUChar("max_cli", DEF_MAX_CLI);
   if (cfg.maxCli < 1 || cfg.maxCli > MAX_CLI_LIMIT) cfg.maxCli = DEF_MAX_CLI;
   cfg.apOnly = prefs.getBool("ap_only", false);
-  cfg.unitName = prefs.getString("unit_name", "");
+  cfg.unitName = nvsStr(prefs, "unit_name", "");
   cfg.txPow = prefs.getUChar("tx_pow", 78);
   cfg.wdInt = prefs.getUShort("wd_int", 30);
   cfg.wdRc = prefs.getUShort("wd_rc", 2);
   cfg.wdSw = prefs.getUShort("wd_sw", 5);
   cfg.wdRs = prefs.getUShort("wd_rs", 15);
-  cfg.updUrl = prefs.getString("upd_url", "");
+  cfg.updUrl = nvsStr(prefs, "upd_url", "");
   cfg.updAuto = prefs.getUShort("upd_auto", 0);
   prefs.end();
 }
@@ -386,9 +391,9 @@ void otaBootCheck() {
   Preferences p;
   p.begin("ota", false);
   otaRolledBack = p.getBool("rb", false);
-  otaBadVer = p.getString("badver", "");
-  String newL = p.getString("new", "");
-  String prevL = p.getString("prev", "");
+  otaBadVer = nvsStr(p, "badver", "");
+  String newL = nvsStr(p, "new", "");
+  String prevL = nvsStr(p, "prev", "");
   if (newL.length()) {
     if (run && newL == run->label) {
       uint8_t t = p.getUChar("try", 0) + 1;
@@ -397,7 +402,7 @@ void otaBootCheck() {
       if (t > OTA_MAX_TRIES) {
         const esp_partition_t *old =
             esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, prevL.c_str());
-        p.putString("badver", p.getString("newver", ""));
+        p.putString("badver", nvsStr(p, "newver", ""));
         p.remove("new");
         p.remove("try");
         p.putBool("rb", true);
@@ -920,8 +925,14 @@ void startWiFi() {
   WiFi.setSleep(false);
   WiFi.setTxPower((wifi_power_t)cfg.txPow);
   WiFi.setAutoReconnect(false);  // sambung ulang diatur manageSta()
-  myId = WiFi.macAddress();
-  myId.replace(":", "");
+  {
+    // WiFi.macAddress() bisa 00:00:.. sebelum driver siap; baca langsung dari eFuse
+    uint8_t m[6];
+    esp_read_mac(m, ESP_MAC_WIFI_STA);
+    char b[13];
+    snprintf(b, sizeof(b), "%02X%02X%02X%02X%02X%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+    myId = b;
+  }
 
   const char *apPass = cfg.apPass.length() >= 8 ? cfg.apPass.c_str() : nullptr;
   WiFi.softAP(cfg.apSsid.c_str(), apPass, 1, 0, cfg.maxCli);

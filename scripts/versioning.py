@@ -10,7 +10,7 @@ import subprocess
 
 Import("env")  # noqa: F821
 
-BASE_VERSION = "2.0.1"
+BASE_VERSION = "2.0.2"
 
 
 def git(*args):

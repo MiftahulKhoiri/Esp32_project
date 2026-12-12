@@ -977,7 +977,7 @@ void updateLed() {
 
 // ---------- Halaman web ----------
 #define PAGE_STYLE \
-  "body{font-family:system-ui,sans-serif;margin:0;background:#0f172a;color:#e2e8f0}" \
+  "body{font-family:system-ui,sans-serif;margin:0;background:#14532d;color:#e2e8f0}" \
   "main{max-width:520px;margin:auto;padding:16px}h1{font-size:1.3em}h2{font-size:1.05em;margin:0 0 10px}" \
   "h3{font-size:.95em;margin:16px 0 0;color:#cbd5e1}" \
   ".card{background:#1e293b;border-radius:10px;padding:14px;margin-bottom:14px}" \
@@ -1148,7 +1148,7 @@ void sendMsg(const String &title, const String &text, int redirectSec, int code 
   String h = "<!DOCTYPE html><html lang=id><head><meta charset=utf-8>"
              "<meta name=viewport content='width=device-width,initial-scale=1'>";
   if (redirectSec > 0) h += "<meta http-equiv=refresh content='" + String(redirectSec) + ";url=/'>";
-  h += "<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;padding:24px;max-width:520px;margin:auto}"
+  h += "<style>body{font-family:system-ui,sans-serif;background:#14532d;color:#e2e8f0;padding:24px;max-width:520px;margin:auto}"
        "a{color:#60a5fa}</style></head><body><h2>" + title + "</h2><p>" + text + "</p><p><a href='/'>Kembali</a></p></body></html>";
   server.send(code, "text/html; charset=utf-8", h);
 }

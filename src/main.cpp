@@ -1304,9 +1304,9 @@ let TK=[],TH=[];
 function tkInfo(){const t=TK.find(t=>t.id==$('tk').value);if(!t)return;$('tkd').innerHTML='<small>'+e(t.desc)+'</small>';$('ta').value=t.def}
 function tkShow(j){if(!TK.length&&j.list){TK=j.list;$('tk').innerHTML=TK.map(t=>'<option value="'+e(t.id)+'">'+e(t.label)+'</option>').join('');tkInfo()}
 $('ts').innerHTML=j.run?'<span class=warn>Berjalan: '+e(j.name)+'</span> <small>'+(j.ms/1000).toFixed(1)+' dtk</small>':j.name?'Selesai: '+e(j.name)+' <small>('+(j.ms/1000).toFixed(1)+' dtk)</small>':'Belum ada tugas';
-$('tp').value=j.pct;$('tr').textContent=j.msg||'-';$('tb').disabled=j.run;$('tsb').disabled=!j.run;
+$('tp').value=j.pct;$('tr').textContent=j.msg||'-';$('tr').style.whiteSpace='pre-line';$('tb').disabled=j.run;$('tsb').disabled=!j.run;
 TH=j.hist||[];const tt=h=>h.t?new Date(h.t*1000).toLocaleString('id-ID',{timeZone:'Asia/Makassar'}):'-';
-$('th').innerHTML=TH.length?TH.map(h=>'<tr><td>'+tt(h)+'</td><td>'+e(h.name)+' <small>('+e(h.arg)+')</small><br>'+e(h.msg)+'</td></tr>').join(''):'<tr><td><small>Belum ada</small></td></tr>';
+$('th').innerHTML=TH.length?TH.map(h=>'<tr><td>'+tt(h)+'</td><td>'+e(h.name)+' <small>('+e(h.arg)+')</small><br><span style="white-space:pre-line">'+e(h.msg)+'</span></td></tr>').join(''):'<tr><td><small>Belum ada</small></td></tr>';
 $('tks').innerHTML=(j.send?'<small>'+e(j.send)+'</small>':'')+(j.pi?'<br><small>Semua hasil di Pi: <a style="color:#93c5fd" href="'+e(j.pi)+'/results" target="_blank">'+e(j.pi)+'/results</a></small>':'')}
 function tkCsv(){if(!TH.length){alert('Riwayat kosong');return}const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
 const rows=[['waktu','tugas','parameter','hasil']].concat(TH.map(h=>[h.t?new Date(h.t*1000).toLocaleString('id-ID',{timeZone:'Asia/Makassar'}):'-',h.name,h.arg,h.msg]));
@@ -1831,12 +1831,12 @@ volatile bool jobRun = false, jobCancel = false;
 volatile int jobPct = 0;
 volatile uint32_t jobStart = 0, jobEnd = 0, jobSeq = 0;
 char jobName[48] = "";
-char jobMsg[200] = "";
+char jobMsg[600] = "";
 String jobArg;
 const JobDef *jobCur = nullptr;
 
 void jobSetMsg(const char *fmt, ...) {
-  char b[200];
+  char b[600];
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(b, sizeof(b), fmt, ap);
@@ -1847,75 +1847,12 @@ void jobSetMsg(const char *fmt, ...) {
 }
 
 String jobGetMsg() {
-  char b[200];
+  char b[600];
   portENTER_CRITICAL(&jobMux);
   memcpy(b, jobMsg, sizeof(b));
   portEXIT_CRITICAL(&jobMux);
   b[sizeof(b) - 1] = 0;
   return String(b);
-}
-
-// Benchmark perkalian matriks float NxN (cikal bakal demo matriks terdistribusi: Pi master, ESP32 pekerja)
-void jobMatmul(const String &arg) {
-  int n = 64, r = 10;
-  sscanf(arg.c_str(), "%d,%d", &n, &r);
-  if (n < 8 || n > 96 || r < 1 || r > 500) {
-    jobSetMsg("Parameter salah. Format: ukuran,ulangan (ukuran 8-96, ulangan 1-500), mis. 64,10");
-    return;
-  }
-  size_t sz = (size_t)n * n * sizeof(float);
-  if (ESP.getFreeHeap() < 3 * sz + 40000 || ESP.getMaxAllocHeap() < sz + 8000) {
-    jobSetMsg("RAM tidak cukup untuk %dx%d (butuh %u KB, bebas %u KB)", n, n, (unsigned)(3 * sz / 1024),
-              (unsigned)(ESP.getFreeHeap() / 1024));
-    return;
-  }
-  float *A = (float *)malloc(sz), *B = (float *)malloc(sz), *C = (float *)malloc(sz);
-  if (!A || !B || !C) {
-    free(A);
-    free(B);
-    free(C);
-    jobSetMsg("Gagal mengambil RAM");
-    return;
-  }
-  uint32_t s = 12345;
-  for (int i = 0; i < n * n; i++) {
-    s = s * 1664525u + 1013904223u;
-    A[i] = (float)((s >> 8) & 0xFFFF) / 65536.0f - 0.5f;
-    s = s * 1664525u + 1013904223u;
-    B[i] = (float)((s >> 8) & 0xFFFF) / 65536.0f - 0.5f;
-  }
-  int64_t us = 0;
-  int done = 0;
-  for (int k = 0; k < r && !jobCancel; k++) {
-    int64_t t0 = esp_timer_get_time();
-    for (int i = 0; i < n; i++) {
-      float *ci = C + i * n;
-      const float *ai = A + i * n;
-      for (int j = 0; j < n; j++) ci[j] = 0;
-      for (int q = 0; q < n; q++) {
-        float a = ai[q];
-        const float *bq = B + q * n;
-        for (int j = 0; j < n; j++) ci[j] += a * bq[j];
-      }
-    }
-    us += esp_timer_get_time() - t0;
-    done++;
-    jobPct = done * 100 / r;
-    jobSetMsg("Ulangan %d/%d, %.1f MFLOPS sejauh ini", done, r, 2.0 * n * n * n * done / (double)(us ? us : 1));
-    vTaskDelay(1);  // beri giliran ke tugas lain
-  }
-  double cs = 0;
-  for (int i = 0; i < n * n; i++) cs += C[i];
-  free(A);
-  free(B);
-  free(C);
-  if (!done) {
-    jobSetMsg("Dihentikan sebelum selesai satu ulangan");
-    return;
-  }
-  if (us < 1) us = 1;
-  jobSetMsg("%dx%d, %d ulangan%s: total %.1f ms, %.2f ms per perkalian, %.1f MFLOPS, checksum %.4f", n, n, done,
-            jobCancel ? " (dihentikan)" : "", us / 1000.0, us / 1000.0 / done, 2.0 * n * n * n * done / (double)us, cs);
 }
 
 // Latensi internet: waktu sambung TCP ke 1.1.1.1:53
@@ -2024,43 +1961,6 @@ void jobSpeed(const String &arg) {
             (unsigned)(got / 1024), sec, got / 1024.0f / sec, got * 8 / 1e6f / sec, part ? " (tidak lengkap)" : "");
 }
 
-// Hitung bilangan prima sampai N dengan pembagian percobaan (uji kecepatan CPU, tanpa RAM tambahan)
-void jobPrime(const String &arg) {
-  long nl = arg.toInt();
-  if (nl < 10 || nl > 10000000) {
-    jobSetMsg("Parameter: batas atas N (10 - 10000000), mis. 100000");
-    return;
-  }
-  uint32_t N = (uint32_t)nl;
-  uint32_t count = N >= 2 ? 1 : 0, lastP = 2;
-  int64_t t0 = esp_timer_get_time();
-  uint32_t x = 3;
-  for (; x <= N && !jobCancel; x += 2) {
-    bool pr = true;
-    for (uint32_t d = 3; d * d <= x; d += 2) {
-      if (x % d == 0) {
-        pr = false;
-        break;
-      }
-    }
-    if (pr) {
-      count++;
-      lastP = x;
-    }
-    if ((x & 0x3FFF) == 1) {  // tiap ~8000 bilangan ganjil: progres + beri giliran
-      jobPct = (int)((uint64_t)x * 100 / N);
-      jobSetMsg("Sampai %u: %u prima ditemukan", (unsigned)x, (unsigned)count);
-      vTaskDelay(1);
-    }
-  }
-  double sec = (esp_timer_get_time() - t0) / 1e6;
-  if (sec < 1e-6) sec = 1e-6;
-  jobPct = 100;
-  uint32_t upto = x > N ? N : x;
-  jobSetMsg("%u bilangan prima sampai %u%s (terbesar %u), %.2f dtk, %.0f bilangan diperiksa per detik", (unsigned)count,
-            (unsigned)upto, jobCancel ? " (dihentikan)" : "", (unsigned)lastP, sec, upto / sec);
-}
-
 // ---------- Simulasi mining (edukasi) ----------
 // Meniru cara kerja proof-of-work Bitcoin: header blok 80 byte (versi, hash blok sebelumnya, merkle root,
 // waktu, bits, nonce) di-hash SHA-256 dua kali; nonce dinaikkan sampai hash < target. TIDAK tersambung
@@ -2098,6 +1998,33 @@ static int leadingZeros(const uint8_t *h) {
     break;
   }
   return z;
+}
+
+// 1234567 -> "1.234.567"
+static String fmtNum(uint64_t v) {
+  char b[32];
+  snprintf(b, sizeof(b), "%llu", (unsigned long long)v);
+  String r;
+  int n = strlen(b);
+  for (int i = 0; i < n; i++) {
+    if (i && (n - i) % 3 == 0) r += '.';
+    r += b[i];
+  }
+  return r;
+}
+
+// 83.4 -> "01:23 (83,4 dtk)", 12.3 -> "12,3 dtk"
+static String fmtDur(double sec) {
+  char b[40];
+  if (sec < 60) snprintf(b, sizeof(b), "%.1f dtk", sec);
+  else {
+    unsigned long t = (unsigned long)sec;
+    if (t >= 3600) snprintf(b, sizeof(b), "%lu:%02lu:%02lu (%.0f dtk)", t / 3600, t / 60 % 60, t % 60, sec);
+    else snprintf(b, sizeof(b), "%02lu:%02lu (%.0f dtk)", t / 60, t % 60, sec);
+  }
+  String r = b;
+  r.replace(".", ",");
+  return r;
 }
 
 static void put32(uint8_t *p, uint32_t v) {
@@ -2147,6 +2074,13 @@ void jobMining(const String &arg) {
              "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
   char lastHash[65] = "";
   uint32_t lastNonce = 0;
+  int lastBestZ = -1;
+  struct BlkRec {
+    uint32_t height, nonce;
+    uint64_t tries;
+    double sec;
+  } recs[4];  // 4 blok terakhir (mode terus)
+  int recN = 0;
   bool timeUp = false;
   while (!jobCancel && !timeUp) {
     // Susun header blok baru
@@ -2210,6 +2144,7 @@ void jobMining(const String &arg) {
       }
     }
     totalTries += tries;
+    lastBestZ = bestZ;
     if (!found) break;
     blocks++;
     double sec = (esp_timer_get_time() - t0) / 1e6;
@@ -2218,6 +2153,11 @@ void jobMining(const String &arg) {
     Log.printf("[MINING] *** BLOK #%u DITEMUKAN *** nonce=%u, %llu percobaan, %.1f dtk\n", (unsigned)height,
                (unsigned)nonce, (unsigned long long)tries, sec);
     Log.printf("[MINING] hash: %s\n", lastHash);
+    if (recN == 4) {
+      memmove(recs, recs + 1, sizeof(BlkRec) * 3);
+      recN = 3;
+    }
+    recs[recN++] = {height, nonce, tries, sec};
     memcpy(prev, h, 32);
     height++;
     jobPct = 100;
@@ -2226,24 +2166,50 @@ void jobMining(const String &arg) {
   double sec = (esp_timer_get_time() - tStart) / 1e6;
   if (sec < 0.001) sec = 0.001;
   double khs = totalTries / sec / 1000;
+  char tgt[80];
+  snprintf(tgt, sizeof(tgt), "%d digit nol (%.*s%.*s...)", zeros, zeros, "0000000000", 6, "ffffff");
+  String m;
+  String spd = String(khs, 1);
+  spd.replace(".", ",");
   if (!blocks) {
-    jobSetMsg("Belum ketemu (%s): %llu percobaan, %.0f dtk, %.1f kH/s, target %d nol", timeUp ? "waktu habis" : "dihentikan",
-              (unsigned long long)totalTries, sec, khs, zeros);
+    hashHex(best, hex);
+    m = String("\u23F9 Belum ketemu (") + (timeUp ? "waktu habis" : "dihentikan") + ")\n";
+    m += "Target: " + String(tgt) + "\n";
+    m += "Jumlah percobaan: " + fmtNum(totalTries) + "\n";
+    m += "Waktu dibutuhkan: " + fmtDur(sec) + "\n";
+    m += "Hash terbaik: " + String(hex) + " (" + String(lastBestZ < 0 ? 0 : lastBestZ) + " nol)\n";
+    m += "Kecepatan rata-rata: " + spd + " kH/s";
   } else if (!cont) {
-    jobSetMsg("Blok ditemukan! nonce %u, hash %.16s..., %llu percobaan, %.1f dtk, %.1f kH/s, target %d nol",
-              (unsigned)lastNonce, lastHash, (unsigned long long)totalTries, sec, khs, zeros);
+    m = "\u2705 Blok ditemukan\n";
+    m += "Target: " + String(tgt) + "\n";
+    m += "Jumlah percobaan: " + fmtNum(totalTries) + "\n";
+    m += "Waktu dibutuhkan: " + fmtDur(sec) + "\n";
+    m += "Nonce ditemukan: " + fmtNum(lastNonce) + "\n";
+    m += "Hash hasil: " + String(lastHash) + "\n";
+    m += "Kecepatan rata-rata: " + spd + " kH/s";
   } else {
-    jobSetMsg("%u blok dalam %.0f dtk (%.1f dtk/blok), %.1f kH/s, target %d nol; terakhir nonce %u hash %.12s...",
-              (unsigned)blocks, sec, sec / blocks, khs, zeros, (unsigned)lastNonce, lastHash);
+    m = "\u2705 " + String(blocks) + " blok ditemukan" + (jobCancel ? " (dihentikan)" : timeUp ? " (waktu habis)" : "") + "\n";
+    m += "Target: " + String(tgt) + "\n";
+    m += "Total percobaan: " + fmtNum(totalTries) + "\n";
+    m += "Total waktu: " + fmtDur(sec) + " (rata-rata " + fmtDur(sec / blocks) + " per blok)\n";
+    m += "Kecepatan rata-rata: " + spd + " kH/s\n";
+    m += String(blocks > 4 ? "4 blok terakhir:" : "Per blok:") + "\n";
+    for (int k = 0; k < recN; k++)
+      m += "  #" + String(recs[k].height) + " nonce " + fmtNum(recs[k].nonce) + ", " + fmtNum(recs[k].tries) +
+           " percobaan, " + fmtDur(recs[k].sec) + "\n";
+    m += "Hash terakhir: " + String(lastHash);
   }
+  jobSetMsg("%s", m.c_str());
+  Log.printf("[MINING] Hasil:\n%s\n", m.c_str());
   Log.printf("[MINING] Selesai: %u blok, %llu percobaan, %.1f kH/s\n", (unsigned)blocks, (unsigned long long)totalTries, khs);
 }
 
 const JobDef JOBS[] = {
-    {"matmul", "Benchmark perkalian matriks",
-     "Mengalikan dua matriks float acak berukuran NxN berulang kali dan mengukur kecepatan hitung (MFLOPS). "
-     "Parameter: ukuran,ulangan, mis. 64,10 (ukuran 8-96).",
-     "64,10", jobMatmul},
+    {"mining", "Simulasi mining (edukasi)",
+     "Meniru proof-of-work Bitcoin: header 80 byte di-hash SHA-256 dua kali, nonce dinaikkan sampai hash diawali "
+     "sejumlah digit nol (target manual). Tidak tersambung ke jaringan Bitcoin. Parameter: nol[,terus][,detik], "
+     "mis. 5 (satu blok), 5,terus (blok demi blok), 6,terus,600 (berhenti setelah 600 detik). Prosesnya tampil di Log realtime.",
+     "5", jobMining},
     {"latency", "Latensi internet",
      "Mengukur waktu sambung ke 1.1.1.1 beberapa kali lewat WiFi sumber. Parameter: jumlah percobaan (1-20).", "5",
      jobLatency},
@@ -2251,15 +2217,6 @@ const JobDef JOBS[] = {
      "Mengunduh file dan mengukur kecepatan. Parameter: pi (firmware dari server update di Pi, uji jaringan lokal/rantai), "
      "internet (file uji 1 MB dari speedtest.tele2.net), atau URL http:// sendiri.",
      "pi", jobSpeed},
-    {"prime", "Hitung bilangan prima",
-     "Menghitung banyaknya bilangan prima dari 2 sampai N dengan pembagian percobaan (uji kecepatan CPU). "
-     "Parameter: N (10 - 10000000), mis. 100000.",
-     "100000", jobPrime},
-    {"mining", "Simulasi mining (edukasi)",
-     "Meniru proof-of-work Bitcoin: header 80 byte di-hash SHA-256 dua kali, nonce dinaikkan sampai hash diawali "
-     "sejumlah digit nol (target manual). Tidak tersambung ke jaringan Bitcoin. Parameter: nol[,terus][,detik], "
-     "mis. 5 (satu blok), 5,terus (blok demi blok), 6,terus,600 (berhenti setelah 600 detik). Prosesnya tampil di Log realtime.",
-     "5", jobMining},
 };
 
 // Riwayat hasil tugas (10 terakhir, di RAM)
@@ -2268,7 +2225,7 @@ struct JobHist {
   uint32_t t;  // epoch (0 = jam belum sinkron)
   char name[48];
   char arg[41];
-  char msg[200];
+  char msg[600];
 };
 JobHist jobHist[HIST_N];
 volatile int histCount = 0, histHead = 0;  // histHead = slot berikutnya
@@ -2307,7 +2264,7 @@ void setSendMsg(const String &m) {
 String csvQ(const String &v) {
   String r = v;
   r.replace("\"", "\"\"");
-  r.replace("\n", " ");
+  r.replace("\n", " | ");
   return "\"" + r + "\"";
 }
 

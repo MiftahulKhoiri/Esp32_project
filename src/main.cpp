@@ -1144,16 +1144,26 @@ void updateLed() {
   "#sumbar{display:grid;grid-template-columns:1.35fr 1fr .9fr 1fr;gap:4px;margin-top:6px}" \
   "#sumbar span{font-size:.75em;padding:6px 3px;text-align:center;overflow:hidden;text-overflow:ellipsis;border-radius:10px}" \
   "#sumbar .dot{width:8px;height:8px;margin-right:4px}" \
-  ".tabt{font-size:1em;margin:6px 0 10px;color:#94a3b8}" \
+  ".tabt{font-size:1.1em;margin:10px 0 10px}" \
   "nav a{padding:2px 0;font-size:.75em}nav a.on{color:#60a5fa;font-weight:600}.lt nav a.on{color:#2563eb}" \
-  "nav a.on b{transform:scale(1.15)}nav a b{transition:transform .15s}"
+  "nav a.on b{transform:scale(1.15)}nav a b{transition:transform .15s}" \
+  "#dash{display:none;position:relative;min-height:calc(100vh - 120px)}" \
+  ".dsb{position:absolute;top:8px;left:0;display:flex;gap:14px;align-items:center;font-size:.9em;color:#cbd5e1}" \
+  ".bars{display:inline-flex;align-items:flex-end;gap:2px;height:15px}.bars i{width:4px;background:#334155;border-radius:1px}" \
+  ".bars i:nth-child(1){height:30%}.bars i:nth-child(2){height:55%}.bars i:nth-child(3){height:80%}.bars i:nth-child(4){height:100%}" \
+  ".bars.g i.on{background:#22c55e}.bars.y i.on{background:#eab308}.bars.r i.on{background:#ef4444}" \
+  ".dthm{position:absolute;top:0;right:0}" \
+  ".dclk{position:absolute;top:42%;left:0;right:0;transform:translateY(-50%);text-align:center}" \
+  ".dt{font-size:5em;font-weight:200;line-height:1;letter-spacing:1px}.dt small{font-size:.28em;margin-left:8px;color:#94a3b8;font-weight:400}" \
+  ".dd{font-size:.95em;color:#94a3b8;margin-top:12px}" \
+  ".lt .dsb{color:#334155}.lt .bars i{background:#cbd5e1}.lt .dd,.lt .dt small{color:#475569}"
 
 const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>ESP32 Repeater</title><style>%STYLE%</style></head><body><main>
-<div class="hd"><h1>ESP32 WiFi Repeater</h1><button type="button" class="thm" id="thb" onclick="theme()" title="Ganti tema">&#9728;&#65039;</button></div>
-<div id="clk" class="sub1">&#128197; ...</div><div class="sub1">v%FW% &middot; build %BUILD%</div>
-<div id="sumbar"><span id="sb_i">...</span><span id="sb_s">...</span><span id="sb_c">...</span><span id="sb_t">--:--</span></div>
-<h2 id="tabt" class="tabt"></h2>
+<div id="top"><div class="hd"><h2 id="tabt" class="tabt"></h2><button type="button" class="thm" id="thb" onclick="theme()" title="Ganti tema">&#9728;&#65039;</button></div></div>
+<div id="dash"><div class="dsb"><span class="bars r" id="dbars"><i></i><i></i><i></i><i></i></span><span id="dnet"><i class="dot r"></i>...</span><span id="dcl">&#128101; -</span></div>
+<button type="button" class="thm dthm" onclick="theme()" title="Ganti tema">&#127763;</button>
+<div class="dclk"><div class="dt" id="dtime">--:--</div><div class="dd" id="ddate">Menunggu jam...</div></div></div>
 <details class="card" id="d_st"><summary>🩺 Status</summary><table id="st"><tr><td>Memuat...</td></tr></table></details>
 <details class="card" id="d_cl"><summary>📱 Klien hotspot</summary><table id="cl" class="cl"><tr><td>Memuat...</td></tr></table></details>
 <details class="card" id="d_lv"><summary>📈 Grafik realtime</summary>
@@ -1232,6 +1242,7 @@ Jeda restart berlipat (x2, x4, x8) kalau internet tetap putus, supaya unit tidak
 <label><input form="fset" type="checkbox" name="ap_only" value="1" %AP_ONLY%>Panel hanya bisa dibuka dari sisi hotspot
 <small>(dari jaringan sumber ditolak; unit di belakang rantai tetap bisa diatur lewat hotspot unit berikutnya)</small></label>
 <button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
+<details class="card" id="d_inf"><summary>ℹ️ Informasi</summary><div id="clk" class="sub1">&#128197; ...</div><table id="inf"><tr><td>Memuat...</td></tr></table></details>
 <details class="card" id="d_up"><summary>🔄 Update dari server (Pi)</summary>
 <small>ESP32 mengunduh firmware dari server update di Pi. Alamat Pi dicari otomatis (mDNS di jaringan "Ap",
 lalu diteruskan ke unit-unit di belakang rantai). Bekerja juga untuk unit di belakang NAT.
@@ -1248,7 +1259,7 @@ Kalau firmware baru tidak sehat dalam 3 kali boot, unit otomatis kembali ke firm
 <details class="card" id="d_dev"><summary>🔌 Perangkat</summary>
 <form method="post" action="/reboot" style="display:inline"><input type="hidden" name="csrf" value="%CSRF%"><button class="sec">Restart</button></form>
 <form method="post" action="/reset" style="display:inline" onsubmit="return confirm('Hapus semua pengaturan dan kembali ke bawaan?')"><input type="hidden" name="csrf" value="%CSRF%"><button class="dng">Reset pabrik</button></form>
-</details></main><nav><a href="#" id="t_pantau" onclick="tab('pantau');return false"><b>📊</b>Pantau</a><a href="#" id="t_alat" onclick="tab('alat');return false"><b>🧮</b>Alat</a><a href="#" id="t_atur" onclick="tab('atur');return false"><b>⚙️</b>Pengaturan</a><a href="#" id="t_sistem" onclick="tab('sistem');return false"><b>🛠️</b>Sistem</a></nav><div id="toast"></div><script>
+</details></main><nav><a href="#" id="t_home" onclick="tab('home');return false"><b>🏠</b>Dashboard</a><a href="#" id="t_pantau" onclick="tab('pantau');return false"><b>📊</b>Pantau</a><a href="#" id="t_alat" onclick="tab('alat');return false"><b>🧮</b>Alat</a><a href="#" id="t_atur" onclick="tab('atur');return false"><b>⚙️</b>Pengaturan</a><a href="#" id="t_sistem" onclick="tab('sistem');return false"><b>🛠️</b>Sistem</a></nav><div id="toast"></div><script>
 const CSRF='%CSRF%';const $=id=>document.getElementById(id);
 function e(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function bars(r){return r>-55?'sangat kuat':r>-67?'kuat':r>-78?'sedang':'lemah'}
@@ -1260,11 +1271,14 @@ if(j.sta)r.push(['Sinyal','<i class="dot '+sigC(j.rssi)+'"></i>'+j.rssi+' dBm ('
 if(j.chain)r.push(['Rantai di atas',e(j.chain)]);
 r.push(['Hotspot',e(j.ap_ssid)+' ('+j.ap_ip+')'],['Klien terhubung',j.clients+' / '+j.max_cli],['NAT',j.napt&&j.sta?'<span class=ok>Jalan</span>':'<span class=bad>Belum jalan</span>']);
 r.push(['Internet',j.wd_int==0?'<small>watchdog mati</small>':j.inet?'<span class=ok>Tersambung</span>'+(j.inet_chk>=0?' <small>(cek '+j.inet_chk+' dtk lalu)</small>':''):'<span class=bad>Putus</span>'+(j.inet_ok>=0?' <small>(terakhir jalan '+fmt(j.inet_ok)+' lalu)</small>':' <small>(belum pernah jalan sejak boot)</small>')]);
+r.push(['Daya pancar',(j.tx/4)+' dBm']);
 r.push(['Tindakan watchdog terakhir',e(j.wd_act)+(j.wd_age>=0?' <small>('+fmt(j.wd_age)+' lalu)</small>':'')]);
-r.push(['Uptime',fmt(j.up)+' <small>(reset: '+e(j.reset)+')</small>'],['RAM bebas',Math.round(j.heap/1024)+' KB <small>(terendah '+Math.round(j.heap_min/1024)+' KB)</small>'],['Suhu chip',j.temp.toFixed(1)+' &deg;C'+(j.temp_approx?' <small>(perkiraan, sensor ESP32 klasik tidak akurat)</small>':'')],['Daya pancar',(j.tx/4)+' dBm'],['Firmware','v'+e(j.fw)+'<br><small>build '+e(j.build)+', slot '+e(j.part)+'</small>'],['Chip',e(j.chip)],['Nama unit',e(j.host)+'.local'],['ID unit',j.id]);;if(j.slot){const pc=Math.round(j.fw_size*100/j.slot);r.push(['Penyimpanan firmware',Math.round(j.fw_size/1024)+' KB dari '+Math.round(j.slot/1024)+' KB ('+pc+'%), sisa '+Math.round((j.slot-j.fw_size)/1024)+' KB untuk update<br><progress max=100 value='+pc+'></progress>'],['Penyimpanan pengaturan (NVS)',j.nvs_used+' dari '+j.nvs_total+' entri terpakai'],['Flash total',(j.fl_total/1048576).toFixed(0)+' MB'])}
+$('st').innerHTML=r.map(x=>'<tr><td>'+x[0]+'</td><td>'+x[1]+'</td></tr>').join('');r.length=0;
+r.push(['Uptime',fmt(j.up)+' <small>(reset: '+e(j.reset)+')</small>'],['RAM bebas',Math.round(j.heap/1024)+' KB <small>(terendah '+Math.round(j.heap_min/1024)+' KB)</small>'],['Suhu chip',j.temp.toFixed(1)+' &deg;C'+(j.temp_approx?' <small>(perkiraan, sensor ESP32 klasik tidak akurat)</small>':'')],['Firmware','v'+e(j.fw)+'<br><small>build '+e(j.build)+', slot '+e(j.part)+'</small>'],['Chip',e(j.chip)],['Nama unit',e(j.host)+'.local'],['ID unit',j.id]);;if(j.slot){const pc=Math.round(j.fw_size*100/j.slot);r.push(['Penyimpanan firmware',Math.round(j.fw_size/1024)+' KB dari '+Math.round(j.slot/1024)+' KB ('+pc+'%), sisa '+Math.round((j.slot-j.fw_size)/1024)+' KB untuk update<br><progress max=100 value='+pc+'></progress>'],['Penyimpanan pengaturan (NVS)',j.nvs_used+' dari '+j.nvs_total+' entri terpakai'],['Flash total',(j.fl_total/1048576).toFixed(0)+' MB'])}
 if(j.ota=='pending')r.push(['Firmware','<span class=warn>Baru dipasang, sedang diuji</span>']);
 if(j.ota=='rollback')r.push(['Firmware','<span class=bad>Update terakhir gagal, sudah kembali ke firmware lama</span>']);
-$('st').innerHTML=r.map(x=>'<tr><td>'+x[0]+'</td><td>'+x[1]+'</td></tr>').join('');
+r.push(['IP di jaringan sumber',j.sta?j.sta_ip:'-'],['IP hotspot (panel)',j.ap_ip]);
+$('inf').innerHTML=r.map(x=>'<tr><td>'+x[0]+'</td><td>'+x[1]+'</td></tr>').join('');
 $('uu').innerHTML=j.upd_url?e(j.upd_url)+' <small>('+e(j.upd_via)+')</small>':'<small>belum ditemukan</small>';
 $('ur').innerHTML=e(j.pull_msg)+(j.pull_st=='dl'?' '+j.pull_pct+'%':'')+(j.pull_age>=0?' <small>('+fmt(j.pull_age)+' lalu)</small>':'');
 $('cl').innerHTML=j.cl.length?'<tr><td>MAC</td><td>IP</td><td>Sinyal</td></tr>'+j.cl.map(c=>'<tr><td>'+c.m+'</td><td>'+(c.i||'-')+'</td><td>'+c.r+' dBm</td></tr>').join(''):'<tr><td>Belum ada klien</td></tr>'}catch(x){}}
@@ -1298,12 +1312,14 @@ return d.toLocaleDateString('id-ID',full==2?{timeZone:'UTC',weekday:'long',day:'
 const sigC=r=>r>-67?'g':r>-78?'y':'r';
 // Bar ringkasan: selalu tampil, diperbarui tiap 5 detik
 const sbTick=once(async()=>{const j=await(await fetch('/live')).json();tOff=j.now?j.now*1000-Date.now():null;
-$('sb_i').innerHTML='<i class="dot '+(!j.sta?'r':!j.wd?'y':j.inet?'g':'r')+'"></i>'+(!j.sta?'Sumber putus':!j.wd?'Tak dicek':j.inet?'Internet OK':'Internet putus');
-$('sb_s').innerHTML=j.sta?'<i class="dot '+sigC(j.rssi)+'"></i>'+j.rssi+' dBm':'<i class="dot r"></i>-';
-$('sb_c').textContent=j.cl+'/'+j.mx+' klien'});
+const nb=!j.sta?0:j.rssi>-55?4:j.rssi>-67?3:j.rssi>-78?2:1;$('dbars').className='bars '+(j.sta?sigC(j.rssi):'r');
+[...$('dbars').children].forEach((b,k)=>b.className=k<nb?'on':'');const up=j.sta&&(j.inet||!j.wd);
+$('dnet').innerHTML='<i class="dot '+(up?'g':'r')+'"></i>'+(up?'Aktif':'Putus');$('dcl').innerHTML='&#128101; '+j.cl+' klien'});
 function clkDraw(){const n=tOff==null?null:Date.now()+tOff;
 $('clk').textContent='\u{1F4C5} '+(n==null?'Jam belum sinkron (menunggu internet)':ts12(n,2)+' WITA');
-$('sb_t').textContent=n==null?'--:--':ts12(n).replace(/:\d\d (?=[AP]M)/,' ')}
+if(n==null){$('dtime').textContent='--:--';$('ddate').textContent='Jam belum sinkron (menunggu internet)'}
+else{const t=ts12(n);$('dtime').innerHTML=t.slice(0,5)+'<small>'+t.slice(9)+'</small>';
+$('ddate').textContent=new Date(n+8*3600e3).toLocaleDateString('id-ID',{timeZone:'UTC',weekday:'long',day:'numeric',month:'long',year:'numeric'})}}
 sbTick();setInterval(sbTick,5000);setInterval(clkDraw,1000);
 // Pesan singkat
 let tT;function toast(m,err){const t=$('toast');t.textContent=m;t.className='on'+(err?' err':'');clearTimeout(tT);tT=setTimeout(()=>t.className='',2800)}
@@ -1314,7 +1330,7 @@ try{theme(localStorage.getItem('esp_thm')||'d')}catch(x){theme('d')}
 // Navigasi bawah
 function go(id){const d=$(id);if(!d)return;d.open=true;setTimeout(()=>d.scrollIntoView({behavior:'smooth',block:'start'}),50)}
 function once(f){let b=0;return async()=>{if(b)return;b=1;try{await f()}catch(x){}b=0}}
-const stTick=()=>{if(D('d_st')||D('d_cl')||D('d_up'))st()};
+const stTick=()=>{if(D('d_st')||D('d_cl')||D('d_up')||D('d_inf'))st()};
 setInterval(stTick,5000);
 // Grafik realtime
 const LN=120,LV={rssi:[],cl:[],rx:[],tx:[],heap:[],temp:[]};let lvPrev=null;
@@ -1366,18 +1382,19 @@ function tkStop(){tkPost('stop=1')}
 function saveOpen(){try{localStorage.setItem('esp_open',JSON.stringify([...document.querySelectorAll('details.card')].filter(d=>d.open).map(d=>d.id)))}catch(x){}}
 $('fset').addEventListener('submit',()=>toast('Menyimpan... unit akan restart'));
 document.querySelectorAll('details.card').forEach(d=>d.addEventListener('toggle',()=>{saveOpen();if(!d.open)return;
-if(d.id=='d_st'||d.id=='d_cl'||d.id=='d_up')st();if(d.id=='d_lv')lvTick();if(d.id=='d_log')lgTick();if(d.id=='d_tk')tkTick()}));
+if(d.id=='d_st'||d.id=='d_cl'||d.id=='d_up'||d.id=='d_inf')st();if(d.id=='d_lv')lvTick();if(d.id=='d_log')lgTick();if(d.id=='d_tk')tkTick()}));
 // Menu utama di bawah: hanya bagian dari kelompok terpilih yang tampil
-const TABS={pantau:['\u{1F4CA} Pantau',['d_st','d_cl','d_lv','d_log']],alat:['\u{1F9EE} Alat',['d_tk']],
-atur:['\u2699\uFE0F Pengaturan',['d_wifi','d_hs','d_wd','d_us','d_sec']],sistem:['\u{1F6E0}\uFE0F Sistem',['d_up','d_fw','d_dev']]};
-function tab(g){if(!TABS[g])g='pantau';const ids=TABS[g][1];
+const TABS={home:['',[]],pantau:['\u{1F4CA} Pantau',['d_st','d_cl','d_lv','d_log']],alat:['\u{1F9EE} Alat',['d_tk']],
+atur:['\u2699\uFE0F Pengaturan',['d_wifi','d_hs','d_wd','d_us','d_sec']],sistem:['\u{1F6E0}\uFE0F Sistem',['d_inf','d_up','d_fw','d_dev']]};
+function tab(g){if(!TABS[g])g='home';const ids=TABS[g][1];const h=g=='home';
+$('dash').style.display=h?'block':'none';$('top').style.display=h?'none':'';
 document.querySelectorAll('details.card').forEach(d=>d.style.display=ids.includes(d.id)?'':'none');
 document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.id=='t_'+g));$('tabt').textContent=TABS[g][0];
 if(ids.length==1)$(ids[0]).open=true;try{localStorage.setItem('esp_tab',g)}catch(x){}window.scrollTo(0,0);
-if(['d_st','d_cl','d_up'].some(i=>D(i)))st();lvTick();lgTick();tkTick()}
+if(['d_st','d_cl','d_up','d_inf'].some(i=>D(i)))st();lvTick();lgTick();tkTick()}
 {let o=null;try{o=localStorage.getItem('esp_open')}catch(x){}
 (o?(()=>{try{return JSON.parse(o)}catch(x){return[]}})():['d_st']).forEach(id=>{const d=$(id);if(d)d.open=true});
-let t=null;try{t=localStorage.getItem('esp_tab')}catch(x){}tab(t||'pantau')}
+let t=null;try{t=localStorage.getItem('esp_tab')}catch(x){}tab(t||'home')}
 </script></body></html>)HTML";
 
 const char PASS_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">

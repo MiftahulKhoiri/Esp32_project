@@ -1164,7 +1164,13 @@ void updateLed() {
   ".card>small.hint,.card>div>small.hint{display:block;background:#0f172a;border-left:3px solid #2563eb;padding:8px 10px;border-radius:6px;margin:8px 0}" \
   ".lt .card>small.hint,.lt .card>div>small.hint{background:#f1f5f9}" \
   ".tsel button{margin-right:8px}.tsel button.on{outline:2px solid #60a5fa}" \
-  ".dt .off{opacity:.07}.lt .dt .off{opacity:.025}"
+  ".dt .off{opacity:.07}.lt .dt .off{opacity:.025}" \
+  "#mdl{position:fixed;inset:0;z-index:50;background:#020617b3;display:none;align-items:center;justify-content:center;padding:20px}" \
+  "#mdl.on{display:flex}.mb{background:#1e293b;border-radius:16px;padding:22px 20px 18px;width:100%;max-width:340px;text-align:center;" \
+  "box-shadow:0 10px 40px #0008;animation:mpop .16s ease-out}@keyframes mpop{from{transform:scale(.9);opacity:0}}" \
+  ".mi{font-size:2.4em;line-height:1}.mb h3{margin:10px 0 6px;font-size:1.1em;color:inherit}.mb p{margin:0;font-size:.92em;color:#cbd5e1;line-height:1.45}" \
+  ".mbt{display:flex;gap:10px;margin-top:18px}.mbt button{flex:1;margin:0}" \
+  ".lt .mb{background:#fff}.lt .mb p{color:#334155}.lt #mdl{background:#0f172a80}"
 
 const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>ESP32 Repeater</title><style>%STYLE%</style></head><body><main>
@@ -1198,7 +1204,7 @@ hotspot tetap berjalan selama tugas dikerjakan.</small>
 <table id="th" class="cl"><tr><td><small>Belum ada</small></td></tr></table>
 <button type="button" onclick="tkPost('send=1')">&#128228; Kirim ke Pi</button>
 <button type="button" class="sec" onclick="tkCsv()">&#128190; Unduh CSV</button>
-<button type="button" class="dng" onclick="if(confirm('Hapus semua riwayat hasil tugas?'))tkPost('clear=1')">&#128465; Hapus riwayat</button>
+<button type="button" class="dng" onclick="ask('&#128465;','Hapus riwayat?','Semua hasil tugas yang tersimpan di ESP32 akan dihapus.','Hapus',1).then(o=>o&&tkPost('clear=1'))">&#128465; Hapus riwayat</button>
 <div id="tks" style="margin-top:8px"></div></details>
 <form id="fset" method="post" action="/save"><input type="hidden" name="csrf" value="%CSRF%"></form>
 <details class="card" id="d_wifi"><summary>📶 WiFi sumber</summary>
@@ -1268,9 +1274,10 @@ Kalau firmware baru tidak sehat dalam 3 kali boot, unit otomatis kembali ke firm
 <button type="button" id="ub" onclick="upd()">Unggah &amp; pasang</button>
 <progress id="pg" max="100" value="0" hidden></progress><div id="um"></div></details>
 <details class="card" id="d_dev"><summary>🔌 Perangkat</summary>
-<form method="post" action="/reboot" style="display:inline"><input type="hidden" name="csrf" value="%CSRF%"><button class="sec">Restart</button></form>
-<form method="post" action="/reset" style="display:inline" onsubmit="return confirm('Hapus semua pengaturan dan kembali ke bawaan?')"><input type="hidden" name="csrf" value="%CSRF%"><button class="dng">Reset pabrik</button></form>
-</details></main><nav><a href="#" id="t_home" onclick="tab('home');return false"><b>🏠</b>Dashboard</a><a href="#" id="t_pantau" onclick="tab('pantau');return false"><b>📊</b>Pantau</a><a href="#" id="t_alat" onclick="tab('alat');return false"><b>🧮</b>Alat</a><a href="#" id="t_atur" onclick="tab('atur');return false"><b>⚙️</b>Pengaturan</a><a href="#" id="t_sistem" onclick="tab('sistem');return false"><b>🛠️</b>Sistem</a></nav><div id="toast"></div><script>
+<form method="post" action="/reboot" style="display:inline" onsubmit="event.preventDefault();ask('&#128260;','Restart unit?','Hotspot mati sebentar (sekitar 15 detik). Klien akan tersambung lagi otomatis.','Restart').then(o=>o&&this.submit())"><input type="hidden" name="csrf" value="%CSRF%"><button class="sec">Restart</button></form>
+<form method="post" action="/reset" style="display:inline" onsubmit="event.preventDefault();ask('&#9888;&#65039;','Reset pabrik?','Semua pengaturan (WiFi sumber, hotspot, password admin) dihapus dan kembali ke bawaan. Tindakan ini tidak bisa dibatalkan.','Reset',1).then(o=>o&&this.submit())"><input type="hidden" name="csrf" value="%CSRF%"><button class="dng">Reset pabrik</button></form>
+</details></main><nav><a href="#" id="t_home" onclick="tab('home');return false"><b>🏠</b>Dashboard</a><a href="#" id="t_pantau" onclick="tab('pantau');return false"><b>📊</b>Pantau</a><a href="#" id="t_alat" onclick="tab('alat');return false"><b>🧮</b>Alat</a><a href="#" id="t_atur" onclick="tab('atur');return false"><b>⚙️</b>Pengaturan</a><a href="#" id="t_sistem" onclick="tab('sistem');return false"><b>🛠️</b>Sistem</a></nav><div id="toast"></div><div id="mdl" onclick="if(event.target==this)mdlEnd(false)"><div class="mb"><div class="mi" id="m_i"></div><h3 id="m_t"></h3><p id="m_m"></p>
+<div class="mbt"><button type="button" class="sec" id="m_n" onclick="mdlEnd(false)">Batal</button><button type="button" id="m_y" onclick="mdlEnd(true)">Oke</button></div></div></div><script>
 const CSRF='%CSRF%';const $=id=>document.getElementById(id);
 function e(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function bars(r){return r>-55?'sangat kuat':r>-67?'kuat':r>-78?'sedang':'lemah'}
@@ -1301,8 +1308,8 @@ if(j.st!='done')throw 0;const l=j.n;
 $('sl').innerHTML=l.length?l.map(n=>'<div class=net data-s="'+e(n.s)+'" onclick="pick(this)">'+e(n.s)+' <small>'+n.r+' dBm, ch '+n.c+(n.o?', terbuka':', terkunci')+'</small></div>').join(''):'<small>Tidak ada jaringan</small>'}
 catch(x){$('sl').innerHTML='<small class=bad>Gagal memindai, coba lagi.</small>'}b.disabled=false;b.textContent='Pindai jaringan'}
 function pick(el){tgt.value=el.dataset.s;const p=document.querySelector('[name=p'+tgt.id.slice(1)+']');if(p)p.focus()}
-function upd(){const f=$('fw').files[0];if(!f){alert('Pilih file firmware.bin dulu');return}
-if(!confirm('Pasang firmware '+f.name+' ('+Math.round(f.size/1024)+' KB)?'))return;
+async function upd(){const f=$('fw').files[0];if(!f){toast('Pilih file firmware.bin dulu',1);return}
+if(!await ask('\u{1F4E4}','Pasang firmware?',f.name+' ('+Math.round(f.size/1024)+' KB). Pengaturan tetap aman, unit restart setelah selesai.','Pasang'))return;
 const fd=new FormData();fd.append('firmware',f,f.name);const x=new XMLHttpRequest();
 $('ub').disabled=true;$('pg').hidden=false;$('um').textContent='Mengunggah...';
 x.upload.onprogress=v=>{if(v.lengthComputable)$('pg').value=v.loaded*100/v.total};
@@ -1310,7 +1317,7 @@ x.onload=()=>{if(x.status==200){toast('Firmware terpasang \u2713 Unit restart');
 else{$('um').innerHTML='<span class=bad>Gagal:</span> '+e(x.responseText.replace(/<[^>]*>/g,' '));$('ub').disabled=false}};
 x.onerror=()=>{$('um').innerHTML='<span class=bad>Koneksi terputus saat mengunggah.</span>';$('ub').disabled=false};
 x.open('POST','/update');x.setRequestHeader('X-CSRF-Token',CSRF);x.setRequestHeader('X-FW-Size',f.size);x.send(fd)}
-async function pull(i){if(i&&!confirm('Unduh dan pasang firmware dari server? Unit akan restart.'))return;
+async function pull(i){if(i&&!await ask('\u{1F504}','Pasang dari server?','Firmware terbaru diunduh dari server update di Pi lalu dipasang. Unit akan restart.','Pasang'))return;
 $('ur').textContent='Memulai...';try{const r=await fetch('/pull',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:'install='+i});
 const t=await r.text();$('ur').textContent=t;r.ok?toast(t):toast(t,1);setTimeout(st,1500)}catch(x){$('ur').textContent='Gagal menghubungi unit';toast('Gagal menghubungi unit',1)}}
 const D=id=>$(id).open&&$(id).style.display!='none';
@@ -1340,6 +1347,12 @@ if(n==null){$('dtime').innerHTML=seg7('--:--:--');$('ddate').textContent='Jam be
 else{const t=ts12(n);$('dtime').innerHTML=seg7(t.slice(0,8))+'<small>'+t.slice(9)+'</small>';
 $('ddate').textContent=new Date(n+8*3600e3).toLocaleDateString('id-ID',{timeZone:'UTC',weekday:'long',day:'numeric',month:'long',year:'numeric'})}}
 sbTick();setInterval(sbTick,5000);setInterval(clkDraw,1000);
+// Kotak konfirmasi di dalam panel (pengganti confirm() bawaan browser)
+let mRes=null;function ask(ic,t,m,ok,dng){$('m_i').innerHTML=ic;$('m_t').textContent=t;$('m_m').textContent=m;
+$('m_y').textContent=ok||'Oke';$('m_y').className=dng?'dng':'';$('mdl').classList.add('on');
+return new Promise(r=>mRes=r)}
+function mdlEnd(v){$('mdl').classList.remove('on');if(mRes){const r=mRes;mRes=null;r(v)}}
+document.addEventListener('keydown',v=>{if(v.key=='Escape'&&mRes)mdlEnd(false)});
 // Pesan singkat
 let tT;function toast(m,err){const t=$('toast');t.textContent=m;t.className='on'+(err?' err':'');clearTimeout(tT);tT=setTimeout(()=>t.className='',2800)}
 // Tema terang/gelap (diingat di browser)
@@ -1392,7 +1405,7 @@ $('tp').value=j.pct;$('tr').textContent=j.msg||'-';$('tr').style.whiteSpace='pre
 TH=j.hist||[];const tt=h=>h.t?ts12(h.t*1000,1):'-';
 $('th').innerHTML=TH.length?TH.map(h=>'<tr><td>'+tt(h)+'</td><td>'+e(h.name)+' <small>('+e(h.arg)+')</small><br><span style="white-space:pre-line">'+e(h.msg)+'</span></td></tr>').join(''):'<tr><td><small>Belum ada</small></td></tr>';
 $('tks').innerHTML=(j.send?'<small>'+e(j.send)+'</small>':'')+(j.pi?'<br><small>Semua hasil di Pi: <a style="color:#93c5fd" href="'+e(j.pi)+'/results" target="_blank">'+e(j.pi)+'/results</a></small>':'')}
-function tkCsv(){if(!TH.length){alert('Riwayat kosong');return}const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
+function tkCsv(){if(!TH.length){toast('Riwayat kosong',1);return}const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
 const rows=[['waktu','tugas','parameter','hasil']].concat(TH.map(h=>[h.t?ts12(h.t*1000,1):'-',h.name,h.arg,h.msg]));
 const b=new Blob(['﻿'+rows.map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv'});const a=document.createElement('a');
 a.href=URL.createObjectURL(b);a.download='hasil-tugas-'+location.hostname+'.csv';document.body.appendChild(a);a.click();a.remove();toast('CSV diunduh \u2713')}

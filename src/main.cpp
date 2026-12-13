@@ -2061,6 +2061,184 @@ void jobPrime(const String &arg) {
             (unsigned)upto, jobCancel ? " (dihentikan)" : "", (unsigned)lastP, sec, upto / sec);
 }
 
+// ---------- Simulasi mining (edukasi) ----------
+// Meniru cara kerja proof-of-work Bitcoin: header blok 80 byte (versi, hash blok sebelumnya, merkle root,
+// waktu, bits, nonce) di-hash SHA-256 dua kali; nonce dinaikkan sampai hash < target. TIDAK tersambung
+// ke jaringan Bitcoin atau pool mana pun; target = jumlah digit hex nol di depan hash (diatur manual).
+static void sha256d(const uint8_t *d, size_t n, uint8_t *out, SHA256Builder &sh) {
+  uint8_t t[32];
+  sh.begin();
+  sh.add(d, n);
+  sh.calculate();
+  sh.getBytes(t);
+  sh.begin();
+  sh.add(t, 32);
+  sh.calculate();
+  sh.getBytes(out);
+}
+
+// Hash ditampilkan terbalik seperti di Bitcoin (byte terakhir di depan)
+static void hashHex(const uint8_t *h, char *out) {
+  static const char *hx = "0123456789abcdef";
+  for (int i = 0; i < 32; i++) {
+    out[i * 2] = hx[h[31 - i] >> 4];
+    out[i * 2 + 1] = hx[h[31 - i] & 15];
+  }
+  out[64] = 0;
+}
+
+static int leadingZeros(const uint8_t *h) {
+  int z = 0;
+  for (int i = 31; i >= 0; i--) {
+    if (h[i] == 0) {
+      z += 2;
+      continue;
+    }
+    if ((h[i] >> 4) == 0) z++;
+    break;
+  }
+  return z;
+}
+
+static void put32(uint8_t *p, uint32_t v) {
+  p[0] = v;
+  p[1] = v >> 8;
+  p[2] = v >> 16;
+  p[3] = v >> 24;
+}
+
+// Parameter: nol[,terus][,detik]  mis. "5", "5,terus", "6,terus,600"
+void jobMining(const String &arg) {
+  int zeros = 5, maxSec = 0;
+  bool cont = false;
+  {
+    String a = arg + ",";
+    int idx = 0, start = 0;
+    for (int i = 0; i < (int)a.length(); i++) {
+      if (a[i] != ',') continue;
+      String t = a.substring(start, i);
+      t.trim();
+      t.toLowerCase();
+      start = i + 1;
+      if (!t.length()) continue;
+      if (t == "terus") cont = true;
+      else if (idx == 0) {
+        zeros = t.toInt();
+        idx++;
+      } else maxSec = t.toInt();
+    }
+  }
+  if (zeros < 1 || zeros > 8 || maxSec < 0 || maxSec > 86400) {
+    jobSetMsg("Parameter: nol[,terus][,detik], nol 1-8 (mis. 5 atau 5,terus,600)");
+    return;
+  }
+  SHA256Builder sh;
+  uint8_t hdr[80], h[32], best[32];
+  char hex[65];
+  uint8_t prev[32] = {0};
+  uint32_t height = 1, blocks = 0;
+  uint64_t totalTries = 0;
+  int64_t tStart = esp_timer_get_time();
+  double expect = 1;
+  for (int i = 0; i < zeros; i++) expect *= 16;
+  Log.printf("[MINING] Simulasi mulai: target %d digit nol (rata-rata %.0f percobaan per blok)%s%s\n", zeros, expect,
+             cont ? ", mode terus" : "", maxSec ? (", batas " + String(maxSec) + " dtk").c_str() : "");
+  Log.printf("[MINING] Target: %.*s%.*s\n", zeros, "0000000000", 64 - zeros,
+             "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+  char lastHash[65] = "";
+  uint32_t lastNonce = 0;
+  bool timeUp = false;
+  while (!jobCancel && !timeUp) {
+    // Susun header blok baru
+    char data[96];
+    snprintf(data, sizeof(data), "Simulasi blok #%u dari %s", (unsigned)height, hostName().c_str());
+    uint8_t merkle[32];
+    sha256d((const uint8_t *)data, strlen(data), merkle, sh);
+    put32(hdr, 0x20000000);  // versi
+    memcpy(hdr + 4, prev, 32);
+    memcpy(hdr + 36, merkle, 32);
+    time_t now = time(nullptr);
+    put32(hdr + 68, (uint32_t)(now > 1700000000 ? now : millis() / 1000));
+    put32(hdr + 72, 0x1d00ffff);  // bits (hanya hiasan; target sebenarnya = jumlah nol)
+    int bestZ = -1;
+    memset(best, 0xff, 32);
+    uint32_t nonce = 0;
+    uint64_t tries = 0;
+    int64_t t0 = esp_timer_get_time(), lastLog = t0;
+    uint64_t triesAtLog = 0;
+    hashHex(merkle, hex);
+    Log.printf("[MINING] Blok #%u: merkle %.16s..., mulai mencari nonce\n", (unsigned)height, hex);
+    bool found = false;
+    while (!jobCancel) {
+      put32(hdr + 76, nonce);
+      sha256d(hdr, 80, h, sh);
+      tries++;
+      int z = leadingZeros(h);
+      if (z > bestZ) {
+        bestZ = z;
+        memcpy(best, h, 32);
+        if (z >= 3) {
+          hashHex(h, hex);
+          Log.printf("[MINING] Hash terbaik baru (%d nol) nonce %u: %s\n", z, (unsigned)nonce, hex);
+        }
+      }
+      if (z >= zeros) {
+        found = true;
+        break;
+      }
+      nonce++;
+      if (nonce == 0) put32(hdr + 68, (uint32_t)(time(nullptr)) + 1);  // nonce habis: ubah waktu
+      if ((tries & 1023) == 0) {
+        int64_t tn = esp_timer_get_time();
+        if (maxSec && (tn - tStart) / 1000000 >= maxSec) {
+          timeUp = true;
+          break;
+        }
+        if (tn - lastLog >= 2000000) {  // ringkasan tiap 2 detik
+          double hs = (tries - triesAtLog) / ((tn - lastLog) / 1e6);
+          lastLog = tn;
+          triesAtLog = tries;
+          hashHex(best, hex);
+          int pct = (int)(tries * 100.0 / expect);
+          jobPct = pct > 99 ? 99 : pct;
+          jobSetMsg("Blok #%u: nonce %u, %.1f kH/s, terbaik %.12s... (%d/%d nol)", (unsigned)height, (unsigned)nonce,
+                    hs / 1000, hex, bestZ, zeros);
+          Log.printf("[MINING] #%u nonce=%u  %.1f kH/s  terbaik=%.16s... (%d/%d nol)\n", (unsigned)height, (unsigned)nonce,
+                     hs / 1000, hex, bestZ, zeros);
+        }
+        vTaskDelay(1);  // beri giliran ke repeater
+      }
+    }
+    totalTries += tries;
+    if (!found) break;
+    blocks++;
+    double sec = (esp_timer_get_time() - t0) / 1e6;
+    hashHex(h, lastHash);
+    lastNonce = nonce;
+    Log.printf("[MINING] *** BLOK #%u DITEMUKAN *** nonce=%u, %llu percobaan, %.1f dtk\n", (unsigned)height,
+               (unsigned)nonce, (unsigned long long)tries, sec);
+    Log.printf("[MINING] hash: %s\n", lastHash);
+    memcpy(prev, h, 32);
+    height++;
+    jobPct = 100;
+    if (!cont) break;
+  }
+  double sec = (esp_timer_get_time() - tStart) / 1e6;
+  if (sec < 0.001) sec = 0.001;
+  double khs = totalTries / sec / 1000;
+  if (!blocks) {
+    jobSetMsg("Belum ketemu (%s): %llu percobaan, %.0f dtk, %.1f kH/s, target %d nol", timeUp ? "waktu habis" : "dihentikan",
+              (unsigned long long)totalTries, sec, khs, zeros);
+  } else if (!cont) {
+    jobSetMsg("Blok ditemukan! nonce %u, hash %.16s..., %llu percobaan, %.1f dtk, %.1f kH/s, target %d nol",
+              (unsigned)lastNonce, lastHash, (unsigned long long)totalTries, sec, khs, zeros);
+  } else {
+    jobSetMsg("%u blok dalam %.0f dtk (%.1f dtk/blok), %.1f kH/s, target %d nol; terakhir nonce %u hash %.12s...",
+              (unsigned)blocks, sec, sec / blocks, khs, zeros, (unsigned)lastNonce, lastHash);
+  }
+  Log.printf("[MINING] Selesai: %u blok, %llu percobaan, %.1f kH/s\n", (unsigned)blocks, (unsigned long long)totalTries, khs);
+}
+
 const JobDef JOBS[] = {
     {"matmul", "Benchmark perkalian matriks",
      "Mengalikan dua matriks float acak berukuran NxN berulang kali dan mengukur kecepatan hitung (MFLOPS). "
@@ -2077,6 +2255,11 @@ const JobDef JOBS[] = {
      "Menghitung banyaknya bilangan prima dari 2 sampai N dengan pembagian percobaan (uji kecepatan CPU). "
      "Parameter: N (10 - 10000000), mis. 100000.",
      "100000", jobPrime},
+    {"mining", "Simulasi mining (edukasi)",
+     "Meniru proof-of-work Bitcoin: header 80 byte di-hash SHA-256 dua kali, nonce dinaikkan sampai hash diawali "
+     "sejumlah digit nol (target manual). Tidak tersambung ke jaringan Bitcoin. Parameter: nol[,terus][,detik], "
+     "mis. 5 (satu blok), 5,terus (blok demi blok), 6,terus,600 (berhenti setelah 600 detik). Prosesnya tampil di Log realtime.",
+     "5", jobMining},
 };
 
 // Riwayat hasil tugas (10 terakhir, di RAM)
@@ -2194,7 +2377,7 @@ bool startJob(const String &id, const String &arg, String &err) {
     jobStart = millis();
     jobEnd = 0;
     jobRun = true;
-    if (xTaskCreatePinnedToCore(jobTask, "job", 6144, nullptr, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS) {
+    if (xTaskCreatePinnedToCore(jobTask, "job", 8192, nullptr, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS) {
       jobRun = false;
       err = "Gagal membuat task";
       return false;

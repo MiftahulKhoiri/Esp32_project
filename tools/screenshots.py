@@ -108,7 +108,7 @@ for name, tab, thm, opn, run, js in SCENES:
 #   SHOT_PI=http://127.0.0.1:8070 python3 tools/screenshots.py
 PI = os.environ.get("SHOT_PI", "").rstrip("/")
 for name, path in ([("10_pi_mining", "/pool"), ("11_pi_rantai", "/chain"), ("12_pi_uji_palsu", "/chain?uji=2&apa=penemu"),
-                    ("13_pi_dompet", "/wallet")] if PI else []):
+                    ("13_pi_dompet", "/wallet"), ("14_pi_dompet_utama", "/dompet")] if PI else []):
     png = os.path.join(tmp, name + ".png")
     subprocess.run([chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
                     "--user-data-dir=" + os.path.join(tmp, "prof_" + name), "--window-size=390,1100",

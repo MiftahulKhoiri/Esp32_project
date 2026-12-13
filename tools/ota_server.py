@@ -36,6 +36,7 @@ from urllib.parse import parse_qs
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pool_chain  # noqa: E402
+import dompet_web  # noqa: E402
 
 ROOT = os.path.expanduser(os.environ.get("ESP32_OTA_DIR", "~/esp32-ota"))
 PORT = int(os.environ.get("ESP32_OTA_PORT", "8070"))
@@ -95,7 +96,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         sys.stdout.flush()
 
     def _send(self, code, body, ctype, extra=None):
-        data = body.encode("utf-8")
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
@@ -122,9 +123,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return None
         return self.rfile.read(n).decode("utf-8", "replace")
 
+    def _cookie(self):
+        for part in self.headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "dompet":
+                return v
+        return ""
+
+    def _dompet(self, method, path, q, form):
+        r = dompet_web.handle(POOL, method, path, q, form, self._cookie())
+        if r is None:
+            return False
+        code, body, ctype, extra = r
+        self._send(code, body, ctype, extra)
+        return True
+
     def do_GET(self):
         path, _, query = self.path.partition("?")
         q = parse_qs(query)
+        if path.startswith("/dompet") and self._dompet("GET", path, q, {}):
+            return
         txt = "text/plain; charset=utf-8"
         if path == "/pool/work":
             try:
@@ -198,6 +216,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         path = self.path.partition("?")[0]
         txt = "text/plain; charset=utf-8"
+        if path.startswith("/dompet/"):
+            body = self._body() or ""
+            form = {k: v[0] for k, v in parse_qs(body, keep_blank_values=True).items()}
+            if self._dompet("POST", path, {}, form):
+                return
         if path == "/tx":   # dari browser panel ESP32 (text/plain, tanpa preflight CORS)
             body = self._body()
             if body is None:

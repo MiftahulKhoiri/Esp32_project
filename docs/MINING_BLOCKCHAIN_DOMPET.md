@@ -56,6 +56,32 @@ dengan hadiah 25 koin.
   Kalau kosong, hadiah masuk ke dompet unit sendiri. Kolom ini bisa diisi dompet pemilik supaya semua unit membayar ke
   satu dompet.
 
+## Dompet utama di Pi (dompet pemilik, terpisah dari node)
+
+Sejak v2.6.1, koin pemilik disimpan di **Dompet utama** di Pi (`http://<ip-pi>:8070/dompet`), bukan di node ESP32.
+
+- **Hadiah ke dompet utama.** Hadiah mining semua node (blok bersama dan blok offline) otomatis masuk ke dompet utama.
+  Pengecualiannya node yang *Alamat penerima hadiah*-nya diisi alamat lain di panel. Kalau node rusak, koin tidak hilang.
+  Node hanya memakai kuncinya sendiri sebagai identitas untuk menandatangani kiriman blok.
+- **Kunci dan sandi.** Dompet punya kunci secp256k1 sendiri. Kuncinya disimpan di `~/esp32-chain/dompet/<nama>.json`,
+  terenkripsi AES-256-GCM dengan kunci turunan scrypt dari **sandi dompet**. Sandi dompet terpisah dari password admin
+  ESP32 dan tidak bisa direset.
+- **Cadangan wajib saat dibuat.** Kunci pemulihan (64 hex) hanya ditampilkan sekali, ada tombol unduh file cadangan
+  terenkripsi, dan pengguna harus mencentang "sudah menyimpan cadangan" sebelum lanjut.
+- **Pulihkan.** Dompet bisa dipulihkan dari kunci pemulihan atau dari file cadangan + sandinya, misalnya di Pi baru
+  setelah kartu SD rusak. Saldo otomatis kembali karena dihitung dari rantai blok.
+- **Daftar dulu, lalu masuk.** Akun pertama yang mendaftar menjadi **pemilik** dan dompetnya menjadi dompet utama.
+  Akun berikutnya (dan pemulihan) butuh **kode pendaftaran** 6 angka. Kode itu tampil di halaman dompet pemilik dan di log
+  Pi (`journalctl --user -u esp32-ota | grep kode`), jadi orang lain di jaringan tidak bisa sembarang mendaftar. Pemilik
+  bisa membuat kode baru kapan saja.
+- **Salah sandi 5 kali** membuat akun dikunci 5 menit. Lupa sandi hanya bisa diatasi dengan memulihkan dari cadangan.
+- **Bisa lebih dari satu dompet.** Salah satunya ditandai &#11088; utama sebagai penerima hadiah. Hanya pemilik yang
+  bisa memindahkan tanda utama. Node juga bisa diarahkan ke dompet akun mana pun lewat *Alamat penerima hadiah*.
+- **Masuk** dengan nama + sandi membuka sesi 30 menit (cookie). Setelah masuk tersedia saldo, kirim koin, riwayat,
+  unduh cadangan dompet, tampilkan kunci pemulihan (perlu sandi lagi), dan **unduh cadangan semua data Pi**
+  (`cadangan-pi-esp32-*.tar.gz`, berisi `~/esp32-chain`: rantai, statistik, dompet terenkripsi).
+- Server Pi memakai HTTP biasa, jadi sandi dikirim tanpa enkripsi di jaringan lokal. Pakai hanya di jaringan sendiri.
+
 ## Dompet dan transfer
 
 - Model akun: saldo dan nonce tiap alamat dihitung ulang dengan memutar seluruh rantai.
@@ -85,6 +111,7 @@ dengan hadiah 25 koin.
 | `/pool` | Kecepatan total, unit aktif, target, papan skor (blok + saldo), unit, blok terbaru, ubah target |
 | `/pool/node` | Kelola node: ganti nama tampilan, keluarkan/pulihkan, lupakan, lupakan kunci |
 | `/chain` | Rantai blok dengan cek keaslian. Simulasi pemalsuan: data, penemu, atau jumlah transfer. Tambah catatan |
+| `/dompet` | Dompet utama pemilik: buat, masuk, kirim, cadangan, pulihkan, unduh cadangan data Pi |
 | `/wallet` | Saldo semua dompet, mempool, transfer yang ditolak |
 | `/chain.json` | Seluruh rantai, bisa diverifikasi ulang dengan program sendiri |
 | `/chain.csv` | Per blok: tinggi, waktu, penemu, ID, hotspot, firmware, nonce, percobaan, hash, prev, data, valid |

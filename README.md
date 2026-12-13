@@ -27,6 +27,10 @@ Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.6.0 d
 <td align="center"><img src="docs/screenshots/11_pi_rantai.jpg" width="200"><br>⛓️ Pi: blockchain mini</td>
 <td align="center"><img src="docs/screenshots/12_pi_uji_palsu.jpg" width="200"><br>🧪 Pi: simulasi pemalsuan blok</td>
 </tr>
+<tr>
+<td align="center"><img src="docs/screenshots/14_pi_dompet_utama.jpg" width="200"><br>👛 Pi: dompet utama (daftar/masuk)</td>
+<td align="center"><img src="docs/screenshots/13_pi_dompet.jpg" width="200"><br>💰 Pi: saldo semua dompet + transfer ditolak</td>
+</tr>
 </table>
 
 ## Fitur
@@ -48,7 +52,8 @@ Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.6.0 d
 - **Mining bersama + blockchain mini + dompet koin** (edukasi, tidak tersambung ke Bitcoin, koin tidak bernilai uang):
   - Semua unit menambang rantai yang sama, dikoordinasi Pi. Identitas penemu ada di dalam blok, dan ada papan skor.
   - Kalau Pi mati, unit menambang sendiri dan mengirim blok offline saat Pi aktif lagi.
-  - Dompet ECDSA secp256k1 per unit, hadiah 50 koin per blok, dan transfer bertanda tangan antar unit.
+  - **Dompet utama** pemilik di Pi (terenkripsi sandi, cadangan wajib, bisa dipulihkan). Hadiah 50 koin per blok masuk ke sana, jadi koin aman walau node rusak.
+  - Dompet ECDSA secp256k1 per unit untuk identitas dan tanda tangan, serta transfer bertanda tangan.
   - Pi menolak transfer ganda, saldo kurang, dan tanda tangan palsu.
   - Mode khusus mining (hotspot mati) dan ikut mining otomatis setelah restart.
   - Penjelasan lengkap ada di [docs/MINING_BLOCKCHAIN_DOMPET.md](docs/MINING_BLOCKCHAIN_DOMPET.md).
@@ -74,6 +79,8 @@ Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.6.0 d
 | `tools/ota_update.sh` | Dorong firmware langsung ke unit lewat jaringan (cadangan kalau pull OTA tidak bisa) |
 | `tools/pool_chain.py` | Mining bersama + blockchain mini (dipakai `ota_server.py`): `/pool`, `/pool/node`, `/chain`, unduhan |
 | `tools/wallet.py` | Dompet koin: alamat, cek tanda tangan transfer, saldo dari rantai (`/wallet`, `/tx`) |
+| `tools/pi_wallet.py` | Dompet utama di Pi: kunci terenkripsi (scrypt + AES-GCM), sesi, tanda tangan transfer |
+| `tools/dompet_web.py` | Halaman `/dompet`: buat, masuk, kirim, cadangan, pulihkan, unduh cadangan data Pi |
 | `tools/uji_dompet.py` | Uji celah dompet: 7 transfer nakal yang harus ditolak server |
 | `tools/screenshots.py` | Membuat tangkapan layar panel tanpa ESP32 (data contoh + Chromium headless) ke `docs/screenshots/` |
 | `ATURAN_PENGEMBANGAN.md` | Aturan pengembangan proyek ini (wajib dibaca sebelum mengubah kode) |
@@ -243,8 +250,9 @@ Di tab 🧮 **Alat → Riwayat tugas**, tombol **Kirim ke Pi** mengirim hasil ke
    sendiri setelah restart, centang **Ikut mining bersama otomatis** di kartu ⛓️ **Hasil mining di Pi**.
 2. Pantau di `http://<ip-pi>:8070/pool`. Ubah target nol di halaman itu, lalu kelola node di `/pool/node`.
 3. Lihat rantai dan cek keasliannya di `/chain`. Saldo dan transfer ada di `/wallet`.
-4. Kirim koin antar unit dari kartu 👛 **Dompet koin**. Simpan cadangan kunci pribadi di tempat aman.
-5. Uji celah keamanan dompet dengan `python3 tools/uji_dompet.py`.
+4. Buat **Dompet utama** di `http://<ip-pi>:8070/dompet`, lalu simpan kunci pemulihan atau file cadangannya. Hadiah mining semua node otomatis masuk ke sana.
+5. Kirim koin dari dompet utama atau dari kartu 👛 **Dompet koin** di panel.
+6. Uji celah keamanan dompet dengan `python3 tools/uji_dompet.py`.
 
 Rincian ada di [docs/MINING_BLOCKCHAIN_DOMPET.md](docs/MINING_BLOCKCHAIN_DOMPET.md).
 

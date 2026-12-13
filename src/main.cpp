@@ -1269,13 +1269,15 @@ hotspot tetap berjalan selama tugas dikerjakan.</small>
 <label><input type="checkbox" id="pauto" onchange="poolAuto(this)">Ikut mining bersama otomatis setelah restart/update</label>
 <div id="pl">Mencari alamat Pi...</div></details>
 <details class="card" id="d_wal"><summary>👛 Dompet koin</summary>
-<small>Koin mainan untuk belajar, tidak bernilai uang. Kunci pribadi dibuat dan disimpan di unit ini (tidak pernah dikirim
+<small>Koin mainan untuk belajar, tidak bernilai uang. Dompet pemilik ada di Pi (Dompet utama, terpisah dari node):
+hadiah mining semua unit masuk ke sana, jadi koin tidak hilang kalau unit rusak. Dompet unit ini dipakai sebagai identitas
+penanda tangan kiriman blok dan bisa menerima/mengirim koin. Kunci pribadi dibuat dan disimpan di unit ini (tidak pernah dikirim
 keluar, tidak terhapus oleh reset pabrik). Hadiah 50 koin per blok yang ditemukan unit ini. Transfer ditandatangani unit,
 lalu Pi memeriksa tanda tangan, saldo, dan nonce (anti transfer ganda) sebelum memasukkannya ke blok berikutnya.</small>
 <div class="wbal"><div class="tkl">Saldo</div><b id="wsal">-</b><span id="wav"></span></div>
 <div class="tkl">Alamat</div><code id="wad" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.textContent).then(()=>toast('Alamat disalin'))">-</code>
-<label>Alamat penerima hadiah mining <small>(kosong = dompet unit ini; isi alamat dompet pemilik supaya semua unit
-membayar ke satu dompet)</small></label><input id="wpay" maxlength="44" placeholder="esp1..." autocomplete="off">
+<label>Alamat penerima hadiah mining <small>(kosong = dompet utama di Pi, kalau sudah dibuat; isi alamat lain hanya
+kalau hadiah unit ini mau dikirim ke dompet tertentu)</small></label><input id="wpay" maxlength="44" placeholder="esp1..." autocomplete="off">
 <button type="button" class="sec" onclick="wPay()">Simpan penerima hadiah</button>
 <label>Kirim ke</label><select id="wto"></select>
 <input id="wtoa" placeholder="atau tempel alamat esp1..." maxlength="44" autocomplete="off">
@@ -1567,7 +1569,7 @@ let m='Setelah disimpan, hotspot mati: klien dan unit di belakang unit ini putus
 if(bad)m='⚠️ WiFi sumber unit ini sekarang hotspot ESP32 lain ('+(s.sta_ssid||srcs.join(', '))+'). Di mode khusus mining, panel di belakang NAT ESP32 tidak bisa dibuka dari ponsel di akses point utama. Atur dulu WiFi sumber 1 ke akses point utama (mis. hotspot ponsel), simpan, lalu nyalakan mode ini. '+m;
 if(!(await ask('&#9935;&#65039;','Matikan hotspot?',m,bad?'Tetap centang':'Ya, centang',1)))c.checked=false}
 async function poolLinks(){try{const u=(await(await fetch('/status')).json()).upd_url;if(!u){$('pl').innerHTML='Alamat Pi belum ditemukan. Isi URL manual di Pengaturan &rarr; Server update.';return}
-const L=[['/pool','\u26CF\uFE0F Halaman mining'],['/chain','\u26D3\uFE0F Rantai blok + cek keaslian'],['/chain.json','\u{1F4BE} Unduh rantai (JSON)'],['/chain.csv','\u{1F4CA} Unduh rantai (CSV)'],['/pool/units.csv','\u{1F4C8} Unduh statistik unit (CSV)']];
+const L=[['/dompet','\u{1F45B} Dompet utama (pemilik)'],['/pool','\u26CF\uFE0F Halaman mining'],['/chain','\u26D3\uFE0F Rantai blok + cek keaslian'],['/chain.json','\u{1F4BE} Unduh rantai (JSON)'],['/chain.csv','\u{1F4CA} Unduh rantai (CSV)'],['/pool/units.csv','\u{1F4C8} Unduh statistik unit (CSV)']];
 $('pl').innerHTML=L.map(x=>'<a class="plk" target="_blank" rel="noopener" href="'+u+x[0]+'">'+x[1]+'</a>').join('')}catch(x){$('pl').textContent='Gagal membaca status'}}
 // Menu utama di bawah: hanya bagian dari kelompok terpilih yang tampil
 const TABS={home:['',[]],pantau:['\u{1F4CA} Pantau',['d_st','d_cl','d_lv']],alat:['\u{1F9EE} Alat',['d_log','d_tk','d_th','d_pool','d_wal']],

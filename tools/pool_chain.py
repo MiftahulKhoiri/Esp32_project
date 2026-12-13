@@ -29,6 +29,7 @@ import struct
 import threading
 import time
 
+import pi_wallet
 import wallet
 
 DIR = os.path.expanduser(os.environ.get("ESP32_CHAIN_DIR", "~/esp32-chain"))
@@ -102,7 +103,7 @@ def validate(blocks, ledger=None):
         if cb.get("jenis") != "hadiah" or cb.get("id") != b.get("id") or cb.get("penambang") != b.get("penambang"):
             errs.append("identitas penemu tidak sama dengan catatan hadiah di dalam blok")
         if b.get("sig") and not wallet.verify(b.get("pub", ""), "POOL|%s|%s|%d|%d|%s" % (
-                b["id"], b.get("job", ""), b.get("ext", 0), b["nonce"], cb.get("alamat", "")), b["sig"]):
+                b["id"], b.get("job", ""), b.get("ext", 0), b["nonce"], b.get("payto_ttd", cb.get("alamat", ""))), b["sig"]):
             errs.append("tanda tangan penemu tidak sah")
         errs += led.apply_block(b)
         out.append((b, errs))
@@ -137,6 +138,10 @@ class Pool:
         self.zeros = int(st.get("zeros", DEFAULT_ZEROS))
         self.units = st.get("units", {})
         self.offline_seen = set(st.get("offline_seen", []))
+        self.utama = st.get("utama", "")          # alamat dompet utama di Pi (penerima hadiah bawaan)
+        self.wallets_store = pi_wallet.Store(DIR)
+        self.owner = st.get("pemilik", "")        # akun pertama yang mendaftar
+        self.reg_code = st.get("kode_daftar", "")  # kode pendaftaran akun berikutnya (dibuat setelah akun pertama)
         self.pending = _load_json(PENDING, [])
         self.jobs = {}           # id -> pekerjaan (5 terakhir)
         self.job = None
@@ -151,7 +156,7 @@ class Pool:
 
     # ---------- penyimpanan ----------
     def _save_state(self):
-        _save_json(STATE, {"zeros": self.zeros, "units": self.units,
+        _save_json(STATE, {"zeros": self.zeros, "units": self.units, "utama": self.utama, "pemilik": self.owner, "kode_daftar": self.reg_code,
                            "offline_seen": sorted(self.offline_seen)[-500:]})
 
     def _save_pending(self):
@@ -196,8 +201,9 @@ class Pool:
             # tidak bisa diganti tanpa merusak merkle, hash blok, dan semua blok sesudahnya.
             cb = {"jenis": "hadiah", "penambang": name, "id": uid, "hotspot": unit.get("ssid", ""),
                   "firmware": unit.get("fw", ""), "ip": unit.get("ip", "")}
-            if unit.get("addr"):
-                cb["alamat"], cb["koin"] = unit["addr"], wallet.REWARD
+            pay = self.payout(unit)
+            if pay:
+                cb["alamat"], cb["koin"] = pay, wallet.REWARD
             data = [cb] + j["data"]
             u = {"data": data, "merkle": merkle_of(data), "pos": 0}
             j["units"][uid] = u
@@ -261,6 +267,36 @@ class Pool:
             self._save_state()
             return res
 
+    def payout(self, unit):
+        """Alamat penerima hadiah: alamat yang diatur di node (kalau berbeda dari dompet node sendiri),
+        selain itu dompet utama di Pi, selain itu dompet node."""
+        addr, own = unit.get("addr", ""), unit.get("own", "")
+        if addr and own and addr != own:
+            return addr
+        return self.utama or addr
+
+    def new_reg_code(self):
+        import secrets
+        with self.lock:
+            self.reg_code = "%06d" % secrets.randbelow(1000000)
+            self._save_state()
+        print("Dompet: kode pendaftaran akun baru = %s" % self.reg_code, flush=True)
+        return self.reg_code
+
+    def set_owner(self, name):
+        with self.lock:
+            self.owner = name
+            self._save_state()
+        if not self.reg_code:
+            self.new_reg_code()
+
+    def set_utama(self, addr):
+        with self.lock:
+            self.utama = addr
+            self.job = None
+            self._save_state()
+        print("Dompet utama: %s" % addr, flush=True)
+
     def _check_sig(self, unit, kv, msg):
         """Kiriman bertanda tangan: kunci publik unit didaftarkan saat pertama dipakai (seperti SSH), lalu
         kiriman berikutnya wajib ditandatangani kunci yang sama. Kembalikan pesan salah atau None."""
@@ -284,7 +320,7 @@ class Pool:
         u = j["units"][uid]
         ext, nonce = int(kv.get("ext", 0)), int(kv.get("nonce", 0))
         pay = u["data"][0].get("alamat", "")
-        if kv.get("sig") and kv.get("payto", "") != pay:
+        if kv.get("sig") and kv.get("payto", "") != pay and pay != self.utama:
             return "status=tolak\nmsg=alamat hadiah di tanda tangan tidak sama dengan blok\n"
         e = self._check_sig(unit, kv, "POOL|%s|%s|%d|%d|%s" % (uid, kv.get("job", ""), ext, nonce, kv.get("payto", "")))
         if e:
@@ -302,7 +338,7 @@ class Pool:
         blk = {"height": len(self.chain) + 1, "time": t, "prev": j["prev"], "merkle": u["merkle"],
                "nonce": nonce, "target": j["zeros"], "hash": h, "nol": z, "penambang": cb["penambang"], "id": uid,
                "hotspot": cb.get("hotspot", ""), "firmware": cb.get("firmware", ""),
-               "job": j["id"], "ext": ext, "ditandatangani": bool(kv.get("sig")), "pub": kv.get("pub", "").lower(), "sig": kv.get("sig", "").lower(),
+               "job": j["id"], "ext": ext, "ditandatangani": bool(kv.get("sig")), "payto_ttd": kv.get("payto", ""), "pub": kv.get("pub", "").lower(), "sig": kv.get("sig", "").lower(),
                "percobaan": self.tries_since, "percobaan_penemu": unit["tries"] - unit.get("tries_at_block", 0),
                "ditemukan": t12(), "data": u["data"]}
         self.chain.append(blk)
@@ -352,6 +388,8 @@ class Pool:
                     "nonce": struct.unpack("<I", hdr[76:80])[0],
                     "waktu": t12(t) if t > 1700000000 else "jam unit belum sinkron", "data": data}
             addr = kv.get("addr", "")
+            if not (unit.get("own") and addr and addr != unit["own"]):
+                addr = self.utama or addr       # hadiah blok offline juga ke dompet utama
             if wallet.ADDR_RE.match(addr):
                 item["alamat"], item["koin"] = addr, wallet.OFFLINE_REWARD
             self.add_pending(item)
@@ -408,7 +446,12 @@ class Pool:
 
     def names(self):
         with self.lock:
-            return {u["addr"]: u.get("alias") or u.get("name", uid) for uid, u in self.units.items() if u.get("addr")}
+            n = {u["own"]: (u.get("alias") or u.get("name", uid)) for uid, u in self.units.items() if u.get("own")}
+            n.update({u["addr"]: u.get("alias") or u.get("name", uid) for uid, u in self.units.items()
+                      if u.get("addr") and u["addr"] not in n})
+            for w in self.wallets_store.list():
+                n[w["alamat"]] = "\u2B50 " + w["nama"] if w["alamat"] == self.utama else "\U0001F45B " + w["nama"]
+            return n
 
     def wallet_info(self, addr):
         with self.lock:
@@ -774,6 +817,6 @@ td,th{border-bottom:1px solid #334155;padding:6px;text-align:left;vertical-align
 ul{margin:4px 0;padding-left:20px;font-size:.9em}.err{color:#fca5a5;margin:4px 0}
 .ok,.bad.blk,.warn,div.bad{border-radius:10px;padding:10px;margin:8px 0}.ok{background:#14532d}div.bad:not(.blk){background:#7f1d1d}
 .warn{background:#78350f}input,select,button{padding:6px;background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:6px}
-input{width:min(100%%,420px)}</style></head><body>%s
+input{width:min(100%%,420px)}.wp{color:#22c55e}.wm{color:#f87171}form{margin:6px 0}</style></head><body>%s
 <p><small>Edukasi: meniru proof-of-work Bitcoin, tidak tersambung ke jaringan Bitcoin. <a href=/results>Hasil tugas</a></small></p>
 </body></html>""" % ('<meta http-equiv="refresh" content="%d">' % refresh if refresh else "", title, body))

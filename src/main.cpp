@@ -2089,7 +2089,7 @@ struct JobHist {
 };
 JobHist jobHist[HIST_N];
 volatile int histCount = 0, histHead = 0;  // histHead = slot berikutnya
-char sendMsg[120] = "";
+char sendStat[120] = "";
 volatile bool sendRun = false;
 
 void histAdd(const char *name, const char *arg, const String &msg) {
@@ -2117,7 +2117,7 @@ int histCopy(JobHist *out) {
 
 void setSendMsg(const String &m) {
   portENTER_CRITICAL(&jobMux);
-  strlcpy(sendMsg, m.c_str(), sizeof(sendMsg));
+  strlcpy(sendStat, m.c_str(), sizeof(sendStat));
   portEXIT_CRITICAL(&jobMux);
 }
 
@@ -2263,7 +2263,7 @@ void handleTask() {
     j += "]";
     char sm[120];
     portENTER_CRITICAL(&jobMux);
-    memcpy(sm, sendMsg, sizeof(sm));
+    memcpy(sm, sendStat, sizeof(sm));
     portEXIT_CRITICAL(&jobMux);
     sm[sizeof(sm) - 1] = 0;
     j += ",\"send\":\"" + jsonEsc(sm) + "\"";

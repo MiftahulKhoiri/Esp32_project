@@ -37,6 +37,12 @@
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <SHA2Builder.h>
+#include <psa/crypto.h>
+#if defined(CONFIG_IDF_TARGET_ESP32)
+#include <sha/sha_parallel_engine.h>
+#else
+#include <sha/sha_core.h>
+#endif
 #include <esp_netif_net_stack.h>
 #include <esp_timer.h>
 #include <lwip/netif.h>
@@ -202,6 +208,7 @@ struct Config {
   uint32_t apIpU;  // IP hotspot/gateway (subnet /24)
   uint8_t maxCli;
   bool apOnly;     // panel hanya bisa dibuka dari sisi hotspot
+  bool mineOnly;   // mode khusus mining: hotspot dimatikan, panel lewat jaringan sumber
   String unitName; // hostname + nama mDNS (kosong = repeater-xxxxxx dari MAC)
   uint8_t txPow;   // daya pancar, satuan 0,25 dBm (nilai wifi_power_t), bawaan 78 = 19,5 dBm
   // Watchdog internet (0 = tahap dimatikan)
@@ -223,6 +230,7 @@ volatile bool gotIp = false;
 volatile bool staLostEvt = false;
 volatile bool staUp = false;
 bool naptOn = false;
+bool apOn = false;  // hotspot sedang dipancarkan (false di mode khusus mining)
 unsigned long restartAt = 0;
 volatile unsigned long loopBeat = 0;
 
@@ -335,6 +343,7 @@ void loadConfig() {
   cfg.maxCli = prefs.getUChar("max_cli", DEF_MAX_CLI);
   if (cfg.maxCli < 1 || cfg.maxCli > MAX_CLI_LIMIT) cfg.maxCli = DEF_MAX_CLI;
   cfg.apOnly = prefs.getBool("ap_only", false);
+  cfg.mineOnly = prefs.getBool("mine_only", false);
   cfg.unitName = nvsStr(prefs, "unit_name", "");
   cfg.txPow = prefs.getUChar("tx_pow", 78);
   cfg.wdInt = prefs.getUShort("wd_int", 30);
@@ -358,6 +367,7 @@ void saveConfig() {
   prefs.putUInt("ap_ip", cfg.apIpU);
   prefs.putUChar("max_cli", cfg.maxCli);
   prefs.putBool("ap_only", cfg.apOnly);
+  prefs.putBool("mine_only", cfg.mineOnly);
   prefs.putString("unit_name", cfg.unitName);
   prefs.putUChar("tx_pow", cfg.txPow);
   prefs.putUShort("wd_int", cfg.wdInt);
@@ -415,11 +425,12 @@ bool inApSubnet(const IPAddress &ip) {
   IPAddress a = apIp();
   return ip[0] == a[0] && ip[1] == a[1] && ip[2] == a[2];
 }
-String panelUrl() { return "http://" + apIp().toString(); }
+String panelUrl() { return "http://" + (apOn ? apIp().toString() : WiFi.localIP().toString()); }
 
 // Kalau WiFi sumber memakai subnet yang sama dengan hotspot kita (mis. ESP dirantai ke ESP lain),
 // routing bentrok -> pindah ke subnet berikutnya, simpan, lalu restart.
 bool fixSubnetConflict() {
+  if (!apOn) return false;
   IPAddress ip = WiFi.localIP();
   if (!inApSubnet(ip)) return false;
   IPAddress a = apIp();
@@ -438,6 +449,7 @@ bool fixSubnetConflict() {
 // supaya klien yang sudah tersambung tidak terputus setiap ESP32 tersambung ulang ke sumber.
 void applyApNetwork(bool force) {
   static uint32_t curDns = 0;
+  if (!apOn) return;
   IPAddress dns = WiFi.dnsIP(0);
   if (dns == IPAddress(0, 0, 0, 0)) {
     if (!force) return;  // belum dapat DNS dari sumber, pertahankan yang lama
@@ -1043,11 +1055,38 @@ void recoverInternet() {
   }
 }
 
+void startAp() {
+  if (apOn) return;
+  if (WiFi.getMode() != WIFI_AP_STA) WiFi.mode(WIFI_AP_STA);
+  apOn = true;
+  const char *apPass = cfg.apPass.length() >= 8 ? cfg.apPass.c_str() : nullptr;
+  WiFi.softAP(cfg.apSsid.c_str(), apPass, 1, 0, cfg.maxCli);
+  applyApNetwork(true);
+  Log.printf("[AP] Hotspot \"%s\" di %s, maks %d klien\n", cfg.apSsid.c_str(), WiFi.softAPIP().toString().c_str(),
+             cfg.maxCli);
+}
+
+// Mode khusus mining: kalau WiFi sumber tidak tersambung 3 menit, nyalakan hotspot darurat supaya panel
+// tetap bisa dibuka (reset pabrik dengan tombol BOOT 5 detik juga mengembalikan hotspot).
+void mineOnlyFallback() {
+  static unsigned long okAt = 0;
+  if (apOn || !cfg.mineOnly) return;
+  if (staUp || !okAt) {
+    okAt = millis() ? millis() : 1;
+    return;
+  }
+  if (millis() - okAt > 180000UL) {
+    Log.println("[AP] Mode khusus mining: WiFi sumber putus 3 menit, hotspot darurat dinyalakan");
+    startAp();
+  }
+}
+
 void startWiFi() {
   WiFi.persistent(false);
   WiFi.setHostname(hostName().c_str());
   WiFi.onEvent(onWiFiEvent);
-  WiFi.mode(WIFI_AP_STA);
+  bool mineOnly = cfg.mineOnly && hasSrc();
+  WiFi.mode(mineOnly ? WIFI_STA : WIFI_AP_STA);
   WiFi.setSleep(false);
   WiFi.setTxPower((wifi_power_t)cfg.txPow);
   WiFi.setAutoReconnect(false);  // sambung ulang diatur manageSta()
@@ -1060,11 +1099,8 @@ void startWiFi() {
     myId = b;
   }
 
-  const char *apPass = cfg.apPass.length() >= 8 ? cfg.apPass.c_str() : nullptr;
-  WiFi.softAP(cfg.apSsid.c_str(), apPass, 1, 0, cfg.maxCli);
-  applyApNetwork(true);
-  Log.printf("[AP] Hotspot \"%s\" di %s, maks %d klien\n", cfg.apSsid.c_str(), WiFi.softAPIP().toString().c_str(),
-                cfg.maxCli);
+  if (mineOnly) Log.println("[AP] Mode khusus mining: hotspot dimatikan, panel dibuka lewat jaringan sumber");
+  else startAp();
 
   if (MDNS.begin(hostName().c_str())) {
     MDNS.addService("http", "tcp", 80);
@@ -1163,6 +1199,8 @@ void updateLed() {
   ".card:not(.shi) .hint{display:none!important}" \
   ".plk{display:block;padding:10px 12px;margin:6px 0;border-radius:8px;background:#0f172a;border:1px solid #334155;text-decoration:none;color:inherit}" \
   ".lt .plk{background:#f8fafc;border-color:#cbd5e1}" \
+  ".wbal b{font-size:1.6em;display:block;margin:2px 0}#wad{display:block;overflow-wrap:anywhere;cursor:pointer;margin-bottom:6px}" \
+  ".wtx{padding:6px 0;border-bottom:1px solid #334155}.wp{color:#22c55e}.wm{color:#f87171}#wtoa{margin-top:6px}" \
   ".card>small.hint,.card>div>small.hint{display:block;background:#0f172a;border-left:3px solid #2563eb;padding:8px 10px;border-radius:6px;margin:8px 0}" \
   ".lt .card>small.hint,.lt .card>div>small.hint{background:#f1f5f9}" \
   ".tsel button{margin-right:8px}.tsel button.on{outline:2px solid #60a5fa}" \
@@ -1228,7 +1266,37 @@ hotspot tetap berjalan selama tugas dikerjakan.</small>
 <details class="card" id="d_pool"><summary>⛓️ Hasil mining di Pi</summary>
 <small>Rantai blok dan statistik "Mining bersama" disimpan di server Pi. Buka halamannya atau unduh hasilnya
 (JSON bisa diverifikasi ulang, CSV untuk spreadsheet). Ponsel harus bisa menjangkau Pi lewat rantai repeater.</small>
+<label><input type="checkbox" id="pauto" onchange="poolAuto(this)">Ikut mining bersama otomatis setelah restart/update</label>
 <div id="pl">Mencari alamat Pi...</div></details>
+<details class="card" id="d_wal"><summary>👛 Dompet koin</summary>
+<small>Koin mainan untuk belajar, tidak bernilai uang. Kunci pribadi dibuat dan disimpan di unit ini (tidak pernah dikirim
+keluar, tidak terhapus oleh reset pabrik). Hadiah 50 koin per blok yang ditemukan unit ini. Transfer ditandatangani unit,
+lalu Pi memeriksa tanda tangan, saldo, dan nonce (anti transfer ganda) sebelum memasukkannya ke blok berikutnya.</small>
+<div class="wbal"><div class="tkl">Saldo</div><b id="wsal">-</b><span id="wav"></span></div>
+<div class="tkl">Alamat</div><code id="wad" onclick="navigator.clipboard&&navigator.clipboard.writeText(this.textContent).then(()=>toast('Alamat disalin'))">-</code>
+<label>Alamat penerima hadiah mining <small>(kosong = dompet unit ini; isi alamat dompet pemilik supaya semua unit
+membayar ke satu dompet)</small></label><input id="wpay" maxlength="44" placeholder="esp1..." autocomplete="off">
+<button type="button" class="sec" onclick="wPay()">Simpan penerima hadiah</button>
+<label>Kirim ke</label><select id="wto"></select>
+<input id="wtoa" placeholder="atau tempel alamat esp1..." maxlength="44" autocomplete="off">
+<label>Jumlah koin</label><input id="wj" type="number" min="1" value="1">
+<label>Catatan <small>(opsional, maks 60 huruf, tanpa |)</small></label><input id="wc" maxlength="60" autocomplete="off">
+<button type="button" onclick="wSend('')">&#128228; Kirim</button>
+<div id="wst" style="margin-top:8px"></div>
+<div class="tkl" style="margin-top:10px">Riwayat</div><div id="whi"><small>-</small></div>
+<div class="tkl" style="margin-top:10px">&#129514; Uji celah (harus ditolak Pi)</div>
+<button type="button" class="sec" onclick="wSend('ganda')">Transfer ganda</button>
+<button type="button" class="sec" onclick="wSend('saldo')">Saldo kurang</button>
+<button type="button" class="sec" onclick="wSend('palsu')">Tanda tangan palsu</button>
+<div class="tkl" style="margin-top:10px">&#128273; Cadangan kunci</div>
+<button type="button" class="sec" onclick="wKeyEx()">Tampilkan kunci pribadi</button>
+<button type="button" class="dng" onclick="wKeyIm()">Pulihkan dari cadangan</button>
+<code id="wkey" style="display:none;overflow-wrap:anywhere;margin-top:6px"></code>
+<input id="wkin" maxlength="64" placeholder="tempel 64 karakter hex kunci cadangan" autocomplete="off" style="margin-top:6px">
+<small>Transfer ganda mengirim 1 koin sungguhan, lalu transfer kedua dengan nonce yang sama (harus ditolak).
+Hasil uji tampil di sini, di Log realtime, dan di halaman /wallet di Pi.
+Kunci pribadi = pemilik dompet. Reset pabrik TIDAK menghapusnya, tapi kalau chip rusak/diganti koin hilang tanpa cadangan.
+Simpan cadangan di tempat aman dan jangan dibagikan.</small></details>
 <form id="fset" method="post" action="/save"><input type="hidden" name="csrf" value="%CSRF%"></form>
 <details class="card" id="d_wifi"><summary>📶 WiFi sumber</summary>
 <small>Dicoba berurutan. Kalau sumber 1 hilang, pindah ke sumber 2, lalu 3. Kembali ke sumber 1 otomatis kalau muncul lagi.
@@ -1258,6 +1326,10 @@ Kosongkan SSID untuk menghapus sumber.</small>
 <input form="fset" name="unit_name" value="%UNIT_NAME%" maxlength="32" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" autocomplete="off">
 <label>Daya pancar (TX power)</label>
 <select form="fset" name="tx_pow" id="tx_pow">%TX_OPTS%</select>
+<label><input form="fset" type="checkbox" name="mine_only" id="mo" value="1" %MINE_ONLY% onchange="moWarn(this)">&#9935;&#65039; Mode khusus mining (hotspot mati)
+<small>Unit hanya tersambung ke WiFi sumber untuk mining. Klien dan unit di belakangnya putus. Panel dibuka dari jaringan
+sumber (alamat ditampilkan saat dicentang). Kalau sumber putus 3 menit, hotspot darurat menyala; tombol BOOT 5 detik
+mengembalikan pengaturan pabrik.</small></label>
 <button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
 <details class="card" id="d_wd"><summary>🛡️ Watchdog internet</summary>
 <small>Internet dicek dengan menyambung ke 1.1.1.1 / 8.8.8.8. Kalau putus, pemulihan bertahap. Isi 0 untuk mematikan satu tahap.
@@ -1450,12 +1522,55 @@ function tkStop(){tkPost('stop=1')}
 function saveOpen(){try{localStorage.setItem('esp_open',JSON.stringify([...document.querySelectorAll('details.card')].filter(d=>d.open).map(d=>d.id)))}catch(x){}}
 $('fset').addEventListener('submit',()=>toast('Menyimpan... unit akan restart'));
 document.querySelectorAll('details.card').forEach(d=>d.addEventListener('toggle',()=>{saveOpen();if(!d.open)return;
-if(d.id=='d_st'||d.id=='d_cl'||d.id=='d_up'||d.id=='d_inf')st();if(d.id=='d_lv')lvTick();if(d.id=='d_log')lgTick();if(d.id=='d_tk'||d.id=='d_th')tkTick();if(d.id=='d_pool')poolLinks()}));
+if(d.id=='d_st'||d.id=='d_cl'||d.id=='d_up'||d.id=='d_inf')st();if(d.id=='d_lv')lvTick();if(d.id=='d_log')lgTick();if(d.id=='d_tk'||d.id=='d_th')tkTick();if(d.id=='d_pool')poolLinks();if(d.id=='d_wal')wLoad()}));
+let WAL=null;
+async function wInfo(){WAL=await(await fetch('/wallet')).json();$('pauto').checked=WAL.auto;if(document.activeElement!=$('wpay'))$('wpay').value=WAL.payto&&WAL.payto!=WAL.addr?WAL.payto:'';return WAL}
+async function wKeyCall(b){const r=await fetch('/wallet/key',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:b});const t=await r.text();if(!r.ok)throw t;return t}
+async function wKeyEx(){if(!(await ask('&#128273;','Tampilkan kunci pribadi?','Siapa pun yang tahu kunci ini bisa memakai koin dompet unit ini. Pastikan tidak ada yang melihat layar.','Tampilkan',1)))return;
+try{const k=await wKeyCall('aksi=ekspor');const e=$('wkey');e.textContent=k;e.style.display='block';toast('Salin dan simpan di tempat aman')}catch(x){toast('Gagal: '+x)}}
+async function wKeyIm(){const k=$('wkin').value.trim();if(!/^[0-9a-fA-F]{64}$/.test(k)){toast('Tempel 64 karakter hex dulu');return}
+if(!(await ask('&#128273;','Ganti kunci dompet?','Kunci sekarang diganti dengan kunci cadangan. Kalau kunci sekarang belum dicadangkan, koinnya tidak bisa dipakai lagi.','Ganti',1)))return;
+try{const a=await wKeyCall('aksi=impor&sk='+k);$('wkin').value='';toast('Dompet dipulihkan');wLoad()}catch(x){toast('Gagal: '+x)}}
+async function wPay(){const a=$('wpay').value.trim().toLowerCase();const r=await fetch('/pool/auto',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:'payto='+encodeURIComponent(a)});toast(r.ok?(a?'Hadiah ke '+a.slice(0,12)+'...':'Hadiah ke dompet unit ini'):await r.text())}
+async function poolAuto(c){try{const r=await fetch('/pool/auto',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:'auto='+(c.checked?1:0)});toast(c.checked?'Ikut otomatis setelah restart':'Tidak ikut otomatis');if(!r.ok)throw 0}catch(x){c.checked=!c.checked;toast('Gagal menyimpan')}}
+function wEsc(t){return String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+async function wLoad(){try{const w=await wInfo();if(w.err){$('wst').textContent='Dompet: '+w.err;return}$('wad').textContent=w.addr;
+if(!w.pool){$('wsal').textContent='?';$('wst').innerHTML='Alamat Pi belum ditemukan. Isi URL manual di Pengaturan &rarr; Server update.';return}
+const [i,ws]=await Promise.all([fetch(w.pool+'/wallet/'+w.addr+'.json').then(r=>r.json()),fetch(w.pool+'/wallets.json').then(r=>r.json())]);
+$('wsal').textContent=i.saldo.toLocaleString('id-ID')+' koin';$('wav').textContent=i.tersedia!=i.saldo?' (tersedia '+i.tersedia.toLocaleString('id-ID')+')':'';
+const sel=$('wto'),cur=sel.value;sel.innerHTML=ws.filter(x=>x.alamat!=w.addr).map(x=>'<option value="'+x.alamat+'">'+wEsc(x.nama||x.alamat.slice(0,14))+' ('+x.saldo+')</option>').join('')||'<option value="">Belum ada dompet lain</option>';if(cur)sel.value=cur;
+$('whi').innerHTML=(i.riwayat.map(e=>'<div class="wtx"><b class="'+(e.jumlah>0?'wp':'wm')+'">'+(e.jumlah>0?'+':'')+e.jumlah+'</b> '+
+(e.jenis=='hadiah'?'&#127942; hadiah blok':e.jenis=='blok offline'?'&#128225; hadiah blok offline':(e.jenis=='kirim'?'ke ':'dari ')+wEsc(e.nama_lawan||e.lawan.slice(0,14)))+
+(e.catatan&&e.jenis!='hadiah'&&e.jenis!='blok offline'?' &middot; '+wEsc(e.catatan):'')+'<br><small>'+wEsc(e.status)+(e.waktu_teks?' &middot; '+e.waktu_teks:'')+'</small></div>').join('')||'<small>Belum ada</small>')+
+(i.ditolak.length?'<div class="tkl" style="margin-top:8px">&#128683; Ditolak</div>'+i.ditolak.map(e=>'<div class="wtx"><small>'+wEsc(e.waktu)+'</small><br>'+wEsc(e.alasan)+'</div>').join(''):'')}
+catch(x){$('wst').textContent='Gagal menghubungi Pi: '+x}}
+async function wSign(ke,j,n,c){const r=await fetch('/wallet/sign',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},
+body:'ke='+encodeURIComponent(ke)+'&jumlah='+j+'&nonce='+n+'&catatan='+encodeURIComponent(c)});const t=await r.text();if(!r.ok)throw t;return t}
+async function wPost(tx){const t=await(await fetch(WAL.pool+'/tx',{method:'POST',body:tx})).text();const o={};t.split('\n').forEach(l=>{const k=l.indexOf('=');if(k>0)o[l.slice(0,k)]=l.slice(k+1)});return o}
+async function wSend(test){const st=$('wst');try{const w=WAL||await wInfo();if(!w.pool)throw 'alamat Pi belum ditemukan';
+const ke=($('wtoa').value.trim()||$('wto').value).toLowerCase();if(!ke)throw 'pilih penerima';
+const i=await(await fetch(w.pool+'/wallet/'+w.addr+'.json')).json();let j=Math.floor(+$('wj').value),c=$('wc').value;
+if(test=='saldo')j=i.tersedia+1000;if(test=='ganda')j=1;if(test=='palsu')j=1;
+if(!test&&!(await ask('&#128228;','Kirim '+j+' koin?','Ke '+ke+(c?'\nCatatan: '+c:''),'Kirim')))return;
+st.textContent='Menandatangani...';let tx=await wSign(ke,j,i.nonce_berikut,test?'uji '+test:c);
+if(test=='palsu')tx=tx.replace(/jumlah=1\n/,'jumlah=999\n');
+let r=await wPost(tx),m=(r.status=='diterima'?'\u2705 Diterima Pi, menunggu blok berikutnya':'\u{1F6AB} Ditolak: '+(r.msg||r.status));
+if(test=='ganda'&&r.status=='diterima'){const tx2=await wSign(ke,1,i.nonce_berikut,'uji ganda kedua');const r2=await wPost(tx2);
+m='Transfer pertama diterima. Transfer kedua (nonce '+i.nonce_berikut+' sama): '+(r2.status=='tolak'?'\u2705 ditolak: '+r2.msg:'\u26A0\uFE0F '+r2.status+' (celah!)')}
+else if(test)m=(r.status=='tolak'?'\u2705 Uji lulus, Pi menolak: '+r.msg:'\u26A0\uFE0F Pi menerima, celah ditemukan!');
+st.textContent=m;toast(r.status=='diterima'&&!test?'Transfer terkirim':'Selesai');wLoad()}catch(x){st.textContent='Gagal: '+x}}
+async function moWarn(c){if(!c.checked)return;let s={};try{s=await(await fetch('/status')).json()}catch(x){}
+const srcs=[...document.querySelectorAll('input[form=fset][name^=s][name$=_ssid],input[form=fset][name=s1],input[form=fset][name=s2],input[form=fset][name=s3]')].map(x=>x.value).filter(x=>x);
+const bad=/^esp32/i.test(s.sta_ssid||'')||!!s.chain||srcs.some(x=>/^esp32/i.test(x));
+const host=(s.host||'nama-unit')+'.local';
+let m='Setelah disimpan, hotspot mati: klien dan unit di belakang unit ini putus. Unit tersambung langsung ke akses point utama (WiFi sumber), lalu panel dibuka dari ponsel yang tersambung ke akses point itu di http://'+(s.sta_ip||'(IP sumber)')+' atau http://'+host+'. Opsi panel hanya dari hotspot ikut dimatikan.';
+if(bad)m='⚠️ WiFi sumber unit ini sekarang hotspot ESP32 lain ('+(s.sta_ssid||srcs.join(', '))+'). Di mode khusus mining, panel di belakang NAT ESP32 tidak bisa dibuka dari ponsel di akses point utama. Atur dulu WiFi sumber 1 ke akses point utama (mis. hotspot ponsel), simpan, lalu nyalakan mode ini. '+m;
+if(!(await ask('&#9935;&#65039;','Matikan hotspot?',m,bad?'Tetap centang':'Ya, centang',1)))c.checked=false}
 async function poolLinks(){try{const u=(await(await fetch('/status')).json()).upd_url;if(!u){$('pl').innerHTML='Alamat Pi belum ditemukan. Isi URL manual di Pengaturan &rarr; Server update.';return}
 const L=[['/pool','\u26CF\uFE0F Halaman mining'],['/chain','\u26D3\uFE0F Rantai blok + cek keaslian'],['/chain.json','\u{1F4BE} Unduh rantai (JSON)'],['/chain.csv','\u{1F4CA} Unduh rantai (CSV)'],['/pool/units.csv','\u{1F4C8} Unduh statistik unit (CSV)']];
 $('pl').innerHTML=L.map(x=>'<a class="plk" target="_blank" rel="noopener" href="'+u+x[0]+'">'+x[1]+'</a>').join('')}catch(x){$('pl').textContent='Gagal membaca status'}}
 // Menu utama di bawah: hanya bagian dari kelompok terpilih yang tampil
-const TABS={home:['',[]],pantau:['\u{1F4CA} Pantau',['d_st','d_cl','d_lv']],alat:['\u{1F9EE} Alat',['d_log','d_tk','d_th','d_pool']],
+const TABS={home:['',[]],pantau:['\u{1F4CA} Pantau',['d_st','d_cl','d_lv']],alat:['\u{1F9EE} Alat',['d_log','d_tk','d_th','d_pool','d_wal']],
 atur:['\u2699\uFE0F Pengaturan',['d_wifi','d_hs','d_wd','d_us','d_sec','d_tp']],sistem:['\u{1F6E0}\uFE0F Sistem',['d_inf','d_up','d_fw','d_dev']]};
 function tab(g){if(!TABS[g])g='home';const ids=TABS[g][1];const h=g=='home';
 $('dash').style.display=h?'block':'none';$('top').style.display=h?'none':'';
@@ -1479,7 +1594,7 @@ const char PASS_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><me
 
 // Akses panel: (1) opsi "hanya dari hotspot", (2) Basic Auth.
 bool checkAuth() {
-  if (cfg.apOnly && !inApSubnet(server.client().remoteIP())) {
+  if (cfg.apOnly && apOn && !inApSubnet(server.client().remoteIP())) {
     server.send(403, "text/plain; charset=utf-8", "Panel hanya bisa dibuka dari hotspot repeater ini.");
     return false;
   }
@@ -1529,6 +1644,7 @@ void sendPage(const char *page) {
   p.replace("%AP_IP%", apIp().toString());
   p.replace("%MAX_CLI%", String(cfg.maxCli));
   p.replace("%AP_ONLY%", cfg.apOnly ? "checked" : "");
+  p.replace("%MINE_ONLY%", cfg.mineOnly ? "checked" : "");
   p.replace("%UNIT_NAME%", htmlEsc(cfg.unitName));
   p.replace("%DEF_NAME%", defaultUnitName());
   p.replace("%WD_INT%", String(cfg.wdInt));
@@ -1750,6 +1866,8 @@ void handleSave() {
   String apIpS = server.arg("ap_ip");
   long maxCli = server.arg("max_cli").toInt();
   bool apOnly = server.arg("ap_only") == "1";
+  bool mineOnly = server.arg("mine_only") == "1";
+  if (mineOnly) apOnly = false;  // tanpa hotspot, panel hanya bisa dibuka dari sisi sumber
   long txPow = server.arg("tx_pow").toInt();
   long wdInt = server.arg("wd_int").toInt(), wdRc = server.arg("wd_rc").toInt();
   long wdSw = server.arg("wd_sw").toInt(), wdRs = server.arg("wd_rs").toInt();
@@ -1821,6 +1939,7 @@ void handleSave() {
   cfg.apIpU = (uint32_t)newAp;
   cfg.maxCli = (uint8_t)maxCli;
   cfg.apOnly = apOnly;
+  cfg.mineOnly = mineOnly;
   cfg.unitName = unitName;
   cfg.txPow = (uint8_t)txPow;
   cfg.wdInt = wdInt;
@@ -1831,8 +1950,13 @@ void handleSave() {
   cfg.updAuto = updAuto;
   saveConfig();
 
-  sendMsg("Tersimpan", "ESP32 akan restart. Sambungkan lagi ke hotspot <b>" + htmlEsc(cfg.apSsid) +
-                           "</b>, lalu buka <b>" + panelUrl() + "</b>.", 15);
+  if (cfg.mineOnly && hasSrc())
+    sendMsg("Tersimpan", "ESP32 akan restart dalam mode khusus mining (hotspot mati). Buka panel dari jaringan sumber: <b>http://" +
+                             WiFi.localIP().toString() + "</b> atau <b>http://" + htmlEsc(hostName()) +
+                             ".local</b>. Kalau sumber putus 3 menit, hotspot darurat menyala.", 0);
+  else
+    sendMsg("Tersimpan", "ESP32 akan restart. Sambungkan lagi ke hotspot <b>" + htmlEsc(cfg.apSsid) +
+                             "</b>, lalu buka <b>" + panelUrl() + "</b>.", 15);
   restartAt = millis() + 1500;
 }
 
@@ -2402,11 +2526,53 @@ struct PoolSt {
   int zeros, bestZ, wBestZ, qn;
   uint8_t best[32], wBest[32], prev[32];
   float khs;
-  bool online;
+  bool online, kicked, light;
   int64_t t0, lastMsg, lastLog, rateT, endUs;
 };
 static PoolSt *ps = nullptr;
+static bool poolHw = false;  // pakai akselerator SHA hardware (dipilih lewat uji cepat di awal tugas)
+
+static inline void poolHash(const uint8_t *hdr, uint8_t *out, SHA256Builder &sh) {
+  if (poolHw) {
+    uint8_t t[32];
+    esp_sha(SHA2_256, hdr, 80, t);
+    esp_sha(SHA2_256, t, 32, out);
+  } else {
+    sha256d(hdr, 80, out, sh);
+  }
+}
+
+// Bandingkan SHA software vs hardware (hasil harus sama), pilih yang lebih cepat
+static void poolBench(SHA256Builder &sh) {
+  uint8_t hdr[80], a[32], b[32];
+  for (int i = 0; i < 80; i++) hdr[i] = i * 7;
+  poolHw = true;
+  poolHash(hdr, a, sh);
+  poolHw = false;
+  poolHash(hdr, b, sh);
+  if (memcmp(a, b, 32)) {
+    Log.println("[POOL] SHA hardware memberi hasil berbeda, pakai software");
+    return;
+  }
+  double r[2];
+  for (int m = 0; m < 2; m++) {
+    poolHw = m == 1;
+    int64_t t0 = esp_timer_get_time();
+    for (uint32_t i = 0; i < 3000; i++) {
+      put32(hdr + 76, i);
+      poolHash(hdr, a, sh);
+    }
+    r[m] = 3000.0 / ((esp_timer_get_time() - t0) / 1e6) / 1000;
+  }
+  poolHw = r[1] > r[0] * 1.05;
+  Log.printf("[POOL] Uji SHA: software %.1f kH/s, hardware %.1f kH/s -> pakai %s\n", r[0], r[1], poolHw ? "hardware" : "software");
+}
 void histAdd(const char *name, const char *arg, const String &msg);
+extern char walAddr[48];
+uint8_t walPub[33];
+bool walletInit();
+String walletSignHex(const String &msg);
+String payAddr();
 
 struct PoolWork {
   String job;
@@ -2491,7 +2657,10 @@ static void poolQFlush(const String &base) {
     http.setTimeout(5000);
     if (!http.begin(base + "/pool/offline")) break;
     http.addHeader("Content-Type", "text/plain");
-    int code = http.POST("id=" + myId + "\nname=" + hostName() + "\n" + rec);
+    String pay = payAddr();
+    String sig = walletSignHex("OFFLINE|" + myId + "|" + kvGet(rec, "hdr") + "|" + pay);
+    String extra = sig.length() ? "pub=" + toHex(walPub, 33) + "\nsig=" + sig + "\n" : String("");
+    int code = http.POST("id=" + myId + "\nname=" + hostName() + "\naddr=" + pay + "\n" + extra + rec);
     String r = code > 0 ? http.getString() : "";
     http.end();
     if (code <= 0 || code >= 500) break;
@@ -2545,7 +2714,7 @@ static int poolScan(uint8_t *hdr, uint32_t start, uint32_t count, int zeros, int
   for (uint32_t i = 0; i < count; i++) {
     uint32_t n = start + i;
     put32(hdr + 76, n);
-    sha256d(hdr, 80, h, sh);
+    poolHash(hdr, h, sh);
     done++;
     ps->tries++;
     int z = leadingZeros(h);
@@ -2573,7 +2742,7 @@ static int poolScan(uint8_t *hdr, uint32_t start, uint32_t count, int zeros, int
       if (ps->endUs && tn >= ps->endUs) return -1;
       if (chunkEnd && tn >= chunkEnd) return 2;
       poolProgress(false);
-      vTaskDelay(1);  // beri giliran ke repeater
+      vTaskDelay(ps->light ? pdMS_TO_TICKS(50) : 1);  // beri giliran ke repeater (mode ringan: jeda lebih lama)
     }
   }
   return 0;
@@ -2584,12 +2753,19 @@ static bool poolGetWork(const String &base, PoolWork &w) {
   http.setConnectTimeout(3000);
   http.setTimeout(5000);
   String url = base + "/pool/work?id=" + myId + "&name=" + urlEnc(hostName()) + "&hs=" + String((uint32_t)(ps->khs * 1000)) +
-               "&ssid=" + urlEnc(cfg.apSsid) + "&fw=" + urlEnc(FW_VERSION);
+               "&ssid=" + urlEnc(cfg.apSsid) + "&fw=" + urlEnc(FW_VERSION) + "&addr=" + payAddr() + "&own=" + String(walAddr);
   if (!http.begin(url)) return false;
   int code = http.GET();
   String b = code == 200 ? http.getString() : "";
   http.end();
   if (code != 200) return false;
+  if (kvGet(b, "stop") == "1") {  // node dikeluarkan dari pool oleh Pi
+    w.job = "";
+    w.count = 0;
+    ps->kicked = true;
+    Log.printf("[POOL] Pi: %s\n", kvGet(b, "msg").c_str());
+    return true;
+  }
   w.job = kvGet(b, "job");
   if (!w.job.length() || !fromHex(kvGet(b, "hdr"), w.hdr, 76)) return false;
   w.ext = strtoul(kvGet(b, "ext").c_str(), nullptr, 10);
@@ -2606,7 +2782,13 @@ static String poolSubmit(const String &base, const PoolWork &w, uint32_t tries, 
   String body = "id=" + myId + "\nname=" + hostName() + "\njob=" + w.job + "\next=" + String(w.ext) + "\nstart=" +
                 String(w.start) + "\ntries=" + String(tries) + "\nms=" + String(ms) + "\nbestz=" +
                 String(ps->wBestZ < 0 ? 0 : ps->wBestZ) + "\nbest=" + hex;
-  if (found) body += "\nnonce=" + String(nonce);
+  if (found) {
+    // Tanda tangan dompet unit: Pi memastikan kiriman benar dari unit ini (ID tidak bisa dipalsukan orang lain)
+    String pay = payAddr();
+    String sig = walletSignHex("POOL|" + myId + "|" + w.job + "|" + String(w.ext) + "|" + String(nonce) + "|" + pay);
+    body += "\nnonce=" + String(nonce);
+    if (sig.length()) body += "\npayto=" + pay + "\npub=" + toHex(walPub, 33) + "\nsig=" + sig;
+  }
   for (int attempt = 0; attempt < (found ? 3 : 1); attempt++) {  // blok yang ketemu dicoba kirim 3x
     HTTPClient http;
     http.setConnectTimeout(3000);
@@ -2622,17 +2804,26 @@ static String poolSubmit(const String &base, const PoolWork &w, uint32_t tries, 
   return "";
 }
 
-// Parameter: kosong (sampai dihentikan) atau batas waktu dalam detik
+// Parameter: [ringan][,detik]  kosong = sampai dihentikan, mis. "600", "ringan", "ringan,600"
 void jobPool(const String &arg) {
   String a = arg;
   a.trim();
+  a.toLowerCase();
+  bool light = a.startsWith("ringan");
+  if (light) {
+    a = a.substring(6);
+    a.trim();
+    if (a.startsWith(",")) a = a.substring(1);
+    a.trim();
+  }
   long maxSec = a.length() ? a.toInt() : 0;
   if (maxSec < 0 || maxSec > 86400 || (a.length() && maxSec == 0)) {
-    jobSetMsg("Parameter: kosong (sampai dihentikan) atau batas waktu 1-86400 detik, mis. 600");
+    jobSetMsg("Parameter: [ringan][,detik], kosong = sampai dihentikan. Mis. 600, ringan, ringan,600");
     return;
   }
   PoolSt st;
   memset(&st, 0, sizeof(st));
+  st.light = light;
   st.zeros = 6;
   st.bestZ = st.wBestZ = -1;
   memset(st.best, 0xff, 32);
@@ -2641,6 +2832,8 @@ void jobPool(const String &arg) {
   st.qn = poolQCount();
   ps = &st;
   SHA256Builder sh;
+  walletInit();
+  poolBench(sh);
   PoolWork w;
   uint8_t offHdr[80], h[32];
   char offData[100] = "";
@@ -2658,6 +2851,10 @@ void jobPool(const String &arg) {
     if (net && base.length()) {
       if (st.qn > 0) poolQFlush(base);
       got = poolGetWork(base, w);
+    }
+    if (got && st.kicked) {
+      jobSetMsg("Unit ini dikeluarkan dari mining bersama oleh Pi. Minta dipulihkan di halaman /pool di Pi.");
+      break;
     }
     if (got) {
       // ---- Pi aktif: ikut rantai bersama ----
@@ -2760,10 +2957,10 @@ void jobPool(const String &arg) {
   char hex[65];
   hashHex(st.best, hex);
   jobPct = 100;
-  String m = String("⏹ Mining bersama selesai (") + (jobCancel ? "dihentikan" : "waktu habis") + ")\n";
+  String m = String("⏹ Mining bersama selesai (") + (st.kicked ? "dikeluarkan oleh Pi" : jobCancel ? "dihentikan" : "waktu habis") + ")\n";
   m += "Waktu: " + fmtDur(sec) + "\n";
   m += "Total percobaan: " + fmtNum(st.tries) + "\n";
-  m += "Kecepatan rata-rata: " + spd + " kH/s\n";
+  m += "Kecepatan rata-rata: " + spd + " kH/s (SHA " + (poolHw ? "hardware" : "software") + (st.light ? ", mode ringan" : "") + ")\n";
   m += "Blok diterima Pi: " + String(st.accepted) + " (basi " + String(st.stale) + ")\n";
   if (won.length()) m += "\U0001F3C6 Ditemukan unit ini: " + won + (st.accepted > 8 ? ", ..." : "") + "\n";
   m += "Blok offline: " + String(st.offFound) + " ditemukan, " + String(st.offSent) + " terkirim, " + String(st.qn) + " antre\n";
@@ -2786,7 +2983,8 @@ const JobDef JOBS[] = {
      "menemukan hash dengan cukup nol menutup blok itu dan semua unit pindah ke blok berikutnya (kiriman telat = basi). "
      "Blok berisi data nyata (hasil tugas yang dikirim ke Pi, catatan) dan disimpan permanen di Pi. Kalau Pi mati, unit "
      "menambang sendiri dan menyimpan blok yang ditemukan (maks 5, tahan restart), lalu mengirimnya saat Pi aktif lagi. "
-     "Target nol diatur di halaman Pool di Pi. Parameter: kosong (sampai dihentikan) atau batas detik, mis. 600.",
+     "Hadiah 50 koin ke dompet unit penemu (25 untuk blok offline). Target nol diatur di halaman /pool di Pi. "
+     "Parameter: [ringan][,detik], kosong = sampai dihentikan; ringan = beri jeda lebih banyak untuk repeater. Mis. 600, ringan, ringan,600.",
      "", jobPool},
     {"latency", "Latensi internet",
      "Mengukur waktu sambung ke 1.1.1.1 beberapa kali lewat WiFi sumber. Parameter: jumlah percobaan (1-20).", "5",
@@ -2999,6 +3197,252 @@ void handleTask() {
   server.send(200, "application/json", j);
 }
 
+// ---------- Dompet koin (edukasi, tidak bernilai uang) ----------
+// Kunci ECDSA secp256k1 dibuat sekali di unit ini (PSA Crypto / mbedTLS) dan disimpan di NVS namespace
+// "wallet" (tidak ikut terhapus oleh reset pabrik, tidak pernah dikirim keluar). Alamat = "esp1" + 40 hex
+// pertama SHA-256(kunci publik terkompresi). Transfer ditandatangani di sini; browser panel mengirimnya
+// ke Pi (POST /tx), Pi memeriksa tanda tangan, nonce (anti transfer ganda), dan saldo.
+static psa_key_id_t walKey = 0;
+char walAddr[48] = "";
+static String walErr;
+
+static void sha256one(const uint8_t *d, size_t n, uint8_t *out) {
+  SHA256Builder sh;
+  sh.begin();
+  sh.add(d, n);
+  sh.calculate();
+  sh.getBytes(out);
+}
+
+bool walletInit() {
+  if (walKey) return true;
+  psa_status_t s = psa_crypto_init();
+  if (s != PSA_SUCCESS) {
+    walErr = "psa_crypto_init gagal (" + String((int)s) + ")";
+    return false;
+  }
+  psa_key_attributes_t at = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&at, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_K1));
+  psa_set_key_bits(&at, 256);
+  psa_set_key_usage_flags(&at, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_EXPORT);
+  psa_set_key_algorithm(&at, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+  uint8_t sk[32];
+  bool fresh = false;
+  Preferences p;
+  p.begin("wallet", false);
+  if (p.isKey("sk") && p.getBytesLength("sk") == 32 && p.getBytes("sk", sk, 32) == 32) {
+    s = psa_import_key(&at, sk, 32, &walKey);
+  } else {
+    s = psa_generate_key(&at, &walKey);
+    size_t ol = 0;
+    if (s == PSA_SUCCESS) s = psa_export_key(walKey, sk, sizeof(sk), &ol);
+    if (s == PSA_SUCCESS && ol == 32) {
+      p.putBytes("sk", sk, 32);
+      fresh = true;
+    }
+  }
+  p.end();
+  memset(sk, 0, sizeof(sk));
+  uint8_t pub[65];
+  size_t pl = 0;
+  if (s == PSA_SUCCESS) s = psa_export_public_key(walKey, pub, sizeof(pub), &pl);
+  if (s != PSA_SUCCESS || pl != 65) {
+    walErr = "kunci dompet gagal dibuat/dibaca (" + String((int)s) + ")";
+    if (walKey) psa_destroy_key(walKey);
+    walKey = 0;
+    Log.printf("[DOMPET] %s\n", walErr.c_str());
+    return false;
+  }
+  walPub[0] = (pub[64] & 1) ? 0x03 : 0x02;  // kunci publik terkompresi
+  memcpy(walPub + 1, pub + 1, 32);
+  uint8_t h[32];
+  sha256one(walPub, 33, h);
+  static const char *hx = "0123456789abcdef";
+  strcpy(walAddr, "esp1");
+  for (int i = 0; i < 20; i++) {
+    walAddr[4 + i * 2] = hx[h[i] >> 4];
+    walAddr[5 + i * 2] = hx[h[i] & 15];
+  }
+  walAddr[44] = 0;
+  walErr = "";
+  Log.printf("[DOMPET] %s alamat %s\n", fresh ? "Kunci baru dibuat," : "Kunci dimuat,", walAddr);
+  return true;
+}
+
+// Tanda tangan ECDSA (r||s hex) atas SHA-256 pesan; kosong kalau dompet tidak siap
+String walletSignHex(const String &msg) {
+  if (!walletInit()) return "";
+  uint8_t h[32], sig[64];
+  size_t sl = 0;
+  sha256one((const uint8_t *)msg.c_str(), msg.length(), h);
+  if (psa_sign_hash(walKey, PSA_ALG_ECDSA(PSA_ALG_SHA_256), h, 32, sig, sizeof(sig), &sl) != PSA_SUCCESS || sl != 64) return "";
+  return toHex(sig, 64);
+}
+
+static bool validAddr(const String &a);
+// Alamat penerima hadiah mining: isian di panel (mis. dompet pemilik), kosong = dompet unit ini
+String payAddr() {
+  Preferences p;
+  String a;
+  if (p.begin("pool", true)) {
+    a = p.getString("payto", "");
+    p.end();
+  }
+  return validAddr(a) ? a : String(walAddr);
+}
+
+static String cleanNote(const String &s) {
+  String o;
+  for (size_t i = 0; i < s.length() && o.length() < 60; i++) {
+    char c = s[i];
+    if (c >= 32 && c <= 126 && c != '|') o += c;
+  }
+  return o;
+}
+
+static bool validAddr(const String &a) {
+  if (a.length() != 44 || !a.startsWith("esp1")) return false;
+  for (int i = 4; i < 44; i++)
+    if (!isxdigit(a[i]) || isupper(a[i])) return false;
+  return true;
+}
+
+// GET /wallet: alamat + server Pi
+void handleWallet() {
+  if (!checkReady()) return;
+  walletInit();
+  Preferences p;
+  bool aut = false;
+  if (p.begin("pool", true)) {
+    aut = p.getBool("auto", false);
+    p.end();
+  }
+  String j = "{\"addr\":\"" + String(walAddr) + "\",\"pub\":\"" + (walKey ? toHex(walPub, 33) : String("")) + "\",\"pool\":\"" +
+             jsonEsc(updBase()) + "\",\"payto\":\"" + payAddr() + "\",\"auto\":" + (aut ? "true" : "false") + ",\"err\":\"" + jsonEsc(walErr) + "\"}";
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+
+// POST /wallet/sign: ke, jumlah, nonce, catatan -> transfer bertanda tangan (baris key=value) untuk dikirim ke Pi
+void handleWalletSign() {
+  if (!checkReady() || !checkCsrf()) return;
+  if (!walletInit()) return server.send(500, "text/plain; charset=utf-8", "Dompet tidak siap: " + walErr);
+  String ke = server.arg("ke");
+  ke.trim();
+  ke.toLowerCase();
+  long jumlah = server.arg("jumlah").toInt(), nonce = server.arg("nonce").toInt();
+  String cat = cleanNote(server.arg("catatan"));
+  if (!validAddr(ke)) return server.send(400, "text/plain; charset=utf-8", "Alamat penerima tidak valid");
+  if (jumlah < 1 || jumlah > 1000000000L) return server.send(400, "text/plain; charset=utf-8", "Jumlah 1 sampai 1.000.000.000");
+  if (nonce < 1) return server.send(400, "text/plain; charset=utf-8", "Nonce tidak valid");
+  time_t now = time(nullptr);
+  uint32_t waktu = now > 1700000000 ? (uint32_t)now : 0;
+  String msg = "KOIN-ESP32|1|" + String(walAddr) + "|" + ke + "|" + String(jumlah) + "|" + String(nonce) + "|" + String(waktu) + "|" + cat;
+  uint8_t h[32], sig[64];
+  size_t sl = 0;
+  sha256one((const uint8_t *)msg.c_str(), msg.length(), h);
+  psa_status_t s = psa_sign_hash(walKey, PSA_ALG_ECDSA(PSA_ALG_SHA_256), h, 32, sig, sizeof(sig), &sl);
+  if (s != PSA_SUCCESS || sl != 64) return server.send(500, "text/plain; charset=utf-8", "Gagal menandatangani (" + String((int)s) + ")");
+  Log.printf("[DOMPET] Transfer %ld koin ke %.12s... ditandatangani (nonce %ld)\n", jumlah, ke.c_str(), nonce);
+  String o = "dari=" + String(walAddr) + "\npub=" + toHex(walPub, 33) + "\nke=" + ke + "\njumlah=" + String(jumlah) +
+             "\nnonce=" + String(nonce) + "\nwaktu=" + String(waktu) + "\ncatatan=" + cat + "\nsig=" + toHex(sig, 64) + "\n";
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "text/plain; charset=utf-8", o);
+}
+
+// POST /wallet/key: aksi=ekspor (tampilkan kunci pribadi untuk cadangan) atau aksi=impor&sk=<64 hex> (pulihkan)
+void handleWalletKey() {
+  if (!checkReady() || !checkCsrf()) return;
+  String act = server.arg("aksi");
+  if (act == "ekspor") {
+    if (!walletInit()) return server.send(500, "text/plain; charset=utf-8", walErr);
+    uint8_t sk[32];
+    size_t ol = 0;
+    if (psa_export_key(walKey, sk, sizeof(sk), &ol) != PSA_SUCCESS || ol != 32)
+      return server.send(500, "text/plain; charset=utf-8", "Gagal membaca kunci");
+    String h = toHex(sk, 32);
+    memset(sk, 0, sizeof(sk));
+    Log.println("[DOMPET] Kunci pribadi diekspor lewat panel (cadangan)");
+    server.sendHeader("Cache-Control", "no-store");
+    return server.send(200, "text/plain; charset=utf-8", h);
+  }
+  if (act == "impor") {
+    String h = server.arg("sk");
+    h.trim();
+    h.toLowerCase();
+    uint8_t sk[32];
+    if (!fromHex(h, sk, 32)) return server.send(400, "text/plain; charset=utf-8", "Kunci harus 64 karakter hex");
+    psa_crypto_init();
+    psa_key_attributes_t at = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&at, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_K1));
+    psa_set_key_bits(&at, 256);
+    psa_set_key_usage_flags(&at, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_EXPORT);
+    psa_set_key_algorithm(&at, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+    psa_key_id_t k = 0;
+    if (psa_import_key(&at, sk, 32, &k) != PSA_SUCCESS) {
+      memset(sk, 0, sizeof(sk));
+      return server.send(400, "text/plain; charset=utf-8", "Kunci tidak valid untuk secp256k1");
+    }
+    psa_destroy_key(k);
+    Preferences p;
+    p.begin("wallet", false);
+    p.putBytes("sk", sk, 32);
+    p.end();
+    memset(sk, 0, sizeof(sk));
+    if (walKey) psa_destroy_key(walKey);
+    walKey = 0;
+    walletInit();
+    Log.printf("[DOMPET] Kunci dipulihkan dari cadangan, alamat %s\n", walAddr);
+    return server.send(200, "text/plain; charset=utf-8", walAddr);
+  }
+  server.send(400, "text/plain; charset=utf-8", "aksi tidak dikenal");
+}
+
+// POST /pool/auto: auto=1|0 -> ikut mining bersama otomatis setelah restart/OTA
+void handlePoolAuto() {
+  if (!checkReady() || !checkCsrf()) return;
+  if (server.hasArg("payto")) {
+    String a = server.arg("payto");
+    a.trim();
+    a.toLowerCase();
+    if (a.length() && !validAddr(a)) return server.send(400, "text/plain; charset=utf-8", "Alamat tidak valid (esp1 + 40 hex)");
+    Preferences p;
+    p.begin("pool", false);
+    p.putString("payto", a);
+    p.end();
+    Log.printf("[POOL] Hadiah mining dikirim ke %s\n", a.length() ? a.c_str() : "dompet unit ini");
+    return server.send(200, "text/plain; charset=utf-8", "Tersimpan");
+  }
+  bool on = server.arg("auto") == "1";
+  Preferences p;
+  p.begin("pool", false);
+  p.putBool("auto", on);
+  p.end();
+  Log.printf("[POOL] Ikut mining bersama otomatis: %s\n", on ? "ya" : "tidak");
+  server.send(200, "text/plain; charset=utf-8", on ? "Aktif" : "Mati");
+}
+
+// Ikut mining bersama otomatis sekali setelah boot (kalau dihentikan manual, tidak dimulai ulang sampai boot berikutnya)
+void poolAutoTask(void *) {
+  vTaskDelay(pdMS_TO_TICKS(90000));
+  Preferences p;
+  bool on = false;
+  if (p.begin("pool", true)) {
+    on = p.getBool("auto", false);
+    p.end();
+  }
+  for (int i = 0; on && i < 30; i++) {
+    if (!jobRun && staUp) {
+      String err;
+      if (startJob("pool", "", err)) Log.println("[POOL] Ikut mining bersama otomatis (setelah boot)");
+      else Log.printf("[POOL] Gagal mulai otomatis: %s\n", err.c_str());
+      break;
+    }
+    vTaskDelay(pdMS_TO_TICKS(60000));
+  }
+  vTaskDelete(nullptr);
+}
+
 void startWeb() {
   static const char *hdrs[] = {"X-CSRF-Token", "X-FW-Size"};
   server.collectHeaders(hdrs, 2);
@@ -3016,8 +3460,12 @@ void startWeb() {
   server.on("/live", HTTP_GET, handleLive);
   server.on("/log", HTTP_GET, handleLog);
   server.on("/task", handleTask);
+  server.on("/wallet", HTTP_GET, handleWallet);
+  server.on("/wallet/sign", HTTP_POST, handleWalletSign);
+  server.on("/pool/auto", HTTP_POST, handlePoolAuto);
+  server.on("/wallet/key", HTTP_POST, handleWalletKey);
   server.onNotFound([]() {
-    server.sendHeader("Location", panelUrl() + "/");
+    server.sendHeader("Location", "/");
     server.send(302, "text/plain", "");
   });
   server.begin();
@@ -3054,6 +3502,7 @@ void setup() {
   xTaskCreate(systemTask, "sys_wd", 6144, nullptr, 1, nullptr);
   xTaskCreate(inetTask, "inet_chk", 4096, nullptr, 1, nullptr);
   xTaskCreate(discoverTask, "ota_find", 6144, nullptr, 1, nullptr);
+  xTaskCreate(poolAutoTask, "pool_auto", 4096, nullptr, 1, nullptr);
   Log.printf("[WEB] Panel: %s  (user admin), ID unit %s\n", panelUrl().c_str(), myId.c_str());
 }
 
@@ -3061,6 +3510,7 @@ void loop() {
   loopBeat = millis();
   server.handleClient();
   ensureNapt();
+  mineOnlyFallback();
   manageSta();
   handleBgScan();
   recoverInternet();

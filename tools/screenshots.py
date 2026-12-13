@@ -25,7 +25,7 @@ page = re.search(r'const char PAGE\[\] PROGMEM = R"HTML\((.*?)\)HTML"', src, re.
 page = page.replace("%STYLE%", style)
 vals = {"S1": "Ap", "S2": "Rumah", "S3": "", "AP_SSID": "ESP32_Repeater1", "AP_IP": "10.10.10.1", "MAX_CLI": "8",
         "UNIT_NAME": "repeater1", "DEF_NAME": "repeater-34e898", "WD_INT": "30", "WD_RC": "2", "WD_SW": "5",
-        "WD_RS": "15", "UPD_URL": "", "UPD_AUTO": "24", "AP_ONLY": "",
+        "WD_RS": "15", "UPD_URL": "", "UPD_AUTO": "24", "AP_ONLY": "", "MINE_ONLY": "",
         "TX_OPTS": '<option value="78" selected>19.5 dBm (maks)</option>'}
 page = re.sub(r"%([A-Z_0-9]+)%", lambda k: vals.get(k.group(1), "x"), page)
 
@@ -42,7 +42,16 @@ const LOG=['[10:36:26 PM] [NTP] Jam tersinkron','[10:36:27 PM] [STA] Terhubung k
 const RES='✅ Blok ditemukan\nTarget: 5 digit nol (00000ffffff...)\nJumlah percobaan: 318.442\nWaktu dibutuhkan: 00:31 (31.5 dtk)\nNonce: 318.441\nHash: %HASH%\nKecepatan rata-rata: 10,1 kH/s';
 const R=o=>({ok:true,status:200,json:async()=>o,text:async()=>typeof o=='string'?o:JSON.stringify(o),headers:{get:k=>k=='X-Next'?'1':null}});
 let lg=0;
+const PI='http://192.168.43.10:8070',ME='esp1c3a91f0e5d27b4486a0f3e2b9d1c7a55e6f04b21',
+WS=[{alamat:ME,nama:'repeater1',saldo:135},{alamat:'esp17f20aa93c1e4d5b6a7980c1d2e3f4a5b6c7d8e9f',nama:'repeater2',saldo:100},{alamat:'esp1a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9',nama:'repeater3',saldo:50}];
 window.fetch=async(u)=>{
+if(u=='/wallet')return R({addr:ME,pub:'02ab',pool:PI,auto:true,err:''});
+if(u.startsWith(PI+'/wallets.json'))return R(WS);
+if(u.startsWith(PI+'/wallet/'))return R({alamat:ME,nama:'repeater1',saldo:135,tersedia:125,nonce_berikut:3,ditolak:[{waktu:'2026-12-14 12:41:05 AM',alasan:'transfer ganda (double spend): nonce 2 sudah dipakai'}],riwayat:[
+{jenis:'kirim',jumlah:-10,lawan:WS[2].alamat,nama_lawan:'repeater3',catatan:'bayar tes',status:'menunggu blok',waktu_teks:'2026-12-14 12:42:10 AM'},
+{jenis:'hadiah',jumlah:50,lawan:'',nama_lawan:'',catatan:'hadiah blok',status:'masuk blok #7',waktu_teks:'2026-12-14 12:39:52 AM'},
+{jenis:'terima',jumlah:5,lawan:WS[1].alamat,nama_lawan:'repeater2',catatan:'kembalian',status:'masuk blok #6',waktu_teks:'2026-12-14 12:35:12 AM'},
+{jenis:'kirim',jumlah:-20,lawan:WS[1].alamat,nama_lawan:'repeater2',catatan:'',status:'masuk blok #5',waktu_teks:'2026-12-14 12:31:40 AM'}]});
 if(u.startsWith('/live'))return R({t:Date.now(),sta:true,rssi:-52,cl:3,cnt:true,rx:1,tx:1,heap:150000,temp:52.3,now:_now,inet:true,wd:true,mx:8,job:S.run?'Simulasi mining (edukasi)':''});
 if(u.startsWith('/status'))return R({sta:true,sta_ssid:'Ap',src:1,rssi:-52,sta_ip:'192.168.43.20',gw:'192.168.43.1',dns:'192.168.43.1',ch:6,chain:'',ap_ssid:'ESP32_Repeater1',ap_ip:'10.10.10.1',clients:3,max_cli:8,napt:true,wd_int:30,inet:true,inet_chk:5,inet_ok:5,wd_act:'-',wd_age:-1,up:93784,reset:'listrik nyala',heap:151200,heap_min:118400,temp:52.3,temp_approx:true,tx:78,fw:'2.4.7+3cd3153',build:'2026-12-13 11:28 PM',part:'app1',chip:'ESP32-D0WD-V3',host:'repeater1',id:'28:05:A5:34:E8:98',
 cl:[{m:'A4:5E:60:11:22:33',i:'10.10.10.2',r:-41},{m:'3C:22:FB:44:55:66',i:'10.10.10.3',r:-58},{m:'D8:3A:DD:77:88:99',i:'10.10.10.4',r:-63}],upd_url:'http://192.168.43.10:8070',upd_via:'mDNS',pull_msg:'Sudah versi terbaru',pull_st:'idle',pull_age:600,pull_pct:0,env:'esp32',fl_total:4194304,fw_size:1353264,slot:1966080,nvs_used:41,nvs_total:630});
@@ -68,6 +77,7 @@ SCENES = [
     ("6_pengaturan", "atur", "d", ["d_wifi"], 0, ""),
     ("7_sistem", "sistem", "l", ["d_inf"], 0, ""),
     ("8_konfirmasi", "sistem", "d", ["d_up"], 0, "pull(1);"),
+    ("9_dompet", "alat", "d", ["d_wal"], 0, "$('d_log').open=false;$('d_tk').open=false;"),
 ]
 
 chrome = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
@@ -94,4 +104,18 @@ for name, tab, thm, opn, run, js in SCENES:
     out = os.path.join(OUT, name + ".jpg")
     Image.open(png).convert("RGB").save(out, quality=82, optimize=True, progressive=True)
     print("%-22s %6d byte" % (name + ".jpg", os.path.getsize(out)))
+# Halaman server Pi (mining, rantai, dompet). Butuh server berisi data, mis.:
+#   SHOT_PI=http://127.0.0.1:8070 python3 tools/screenshots.py
+PI = os.environ.get("SHOT_PI", "").rstrip("/")
+for name, path in ([("10_pi_mining", "/pool"), ("11_pi_rantai", "/chain"), ("12_pi_uji_palsu", "/chain?uji=2&apa=penemu"),
+                    ("13_pi_dompet", "/wallet")] if PI else []):
+    png = os.path.join(tmp, name + ".png")
+    subprocess.run([chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
+                    "--user-data-dir=" + os.path.join(tmp, "prof_" + name), "--window-size=390,1100",
+                    "--virtual-time-budget=2000", "--screenshot=" + png, PI + path],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+    if os.path.exists(png):
+        out = os.path.join(OUT, name + ".jpg")
+        Image.open(png).convert("RGB").save(out, quality=82, optimize=True, progressive=True)
+        print("%-22s %6d byte" % (name + ".jpg", os.path.getsize(out)))
 shutil.rmtree(tmp, ignore_errors=True)

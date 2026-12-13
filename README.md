@@ -6,7 +6,7 @@ Unit bisa dirantai (unit 1 → unit 2 → …) dan diupdate lewat jaringan dari 
 
 ## Tampilan panel
 
-Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.4.7:
+Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.6.0 dan halaman server Pi:
 
 <table>
 <tr>
@@ -20,6 +20,12 @@ Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.4.7:
 <td align="center"><img src="docs/screenshots/6_pengaturan.jpg" width="200"><br>⚙️ Pengaturan: 3 WiFi sumber</td>
 <td align="center"><img src="docs/screenshots/7_sistem.jpg" width="200"><br>🛠️ Sistem: informasi unit</td>
 <td align="center"><img src="docs/screenshots/8_konfirmasi.jpg" width="200"><br>🔄 Update dari server Pi</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/9_dompet.jpg" width="200"><br>👛 Dompet koin di panel</td>
+<td align="center"><img src="docs/screenshots/10_pi_mining.jpg" width="200"><br>⛏️ Pi: mining bersama + papan skor</td>
+<td align="center"><img src="docs/screenshots/11_pi_rantai.jpg" width="200"><br>⛓️ Pi: blockchain mini</td>
+<td align="center"><img src="docs/screenshots/12_pi_uji_palsu.jpg" width="200"><br>🧪 Pi: simulasi pemalsuan blok</td>
 </tr>
 </table>
 
@@ -39,6 +45,13 @@ Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.4.7:
   - Auto-rollback kalau firmware baru tidak sehat dalam 3 kali boot.
   - Versi dibuat otomatis dengan format `BASE_VERSION+hash git`.
 - **Pull OTA dari Pi**: unit menemukan server update lewat mDNS (`_esp32ota._tcp`). Unit di belakang rantai menanyakan alamatnya ke unit di depannya.
+- **Mining bersama + blockchain mini + dompet koin** (edukasi, tidak tersambung ke Bitcoin, koin tidak bernilai uang):
+  - Semua unit menambang rantai yang sama, dikoordinasi Pi. Identitas penemu ada di dalam blok, dan ada papan skor.
+  - Kalau Pi mati, unit menambang sendiri dan mengirim blok offline saat Pi aktif lagi.
+  - Dompet ECDSA secp256k1 per unit, hadiah 50 koin per blok, dan transfer bertanda tangan antar unit.
+  - Pi menolak transfer ganda, saldo kurang, dan tanda tangan palsu.
+  - Mode khusus mining (hotspot mati) dan ikut mining otomatis setelah restart.
+  - Penjelasan lengkap ada di [docs/MINING_BLOCKCHAIN_DOMPET.md](docs/MINING_BLOCKCHAIN_DOMPET.md).
 - **Lainnya**:
   - Hostname unik dengan mDNS, misalnya `repeater-xxxxxx.local`.
   - Jam NTP zona WITA dengan format 12 jam.
@@ -59,10 +72,14 @@ Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.4.7:
 | `tools/fw_archive.sh` | Simpan firmware ke `~/esp32-fw-archive` dan ke branch GitHub `firmware`, hanya 3 versi terbaru |
 | `tools/update_app.sh` | Flash lewat USB tanpa menghapus pengaturan (aplikasi + otadata), coba ulang 3x |
 | `tools/ota_update.sh` | Dorong firmware langsung ke unit lewat jaringan (cadangan kalau pull OTA tidak bisa) |
+| `tools/pool_chain.py` | Mining bersama + blockchain mini (dipakai `ota_server.py`): `/pool`, `/pool/node`, `/chain`, unduhan |
+| `tools/wallet.py` | Dompet koin: alamat, cek tanda tangan transfer, saldo dari rantai (`/wallet`, `/tx`) |
+| `tools/uji_dompet.py` | Uji celah dompet: 7 transfer nakal yang harus ditolak server |
 | `tools/screenshots.py` | Membuat tangkapan layar panel tanpa ESP32 (data contoh + Chromium headless) ke `docs/screenshots/` |
 | `ATURAN_PENGEMBANGAN.md` | Aturan pengembangan proyek ini (wajib dibaca sebelum mengubah kode) |
 | `CHANGELOG.md` | Riwayat versi v2.0 sampai sekarang |
 | `docs/CARA_KERJA_FIRMWARE_V2.md` | Cara kerja firmware: sumber cadangan, loop, OTA, rollback, watchdog, keamanan |
+| `docs/MINING_BLOCKCHAIN_DOMPET.md` | Cara kerja mining bersama, blok, blok offline, tanda tangan, dompet, halaman Pi |
 | `docs/JARINGAN.md` | Contoh susunan jaringan berantai, alamat panel, posisi Pi dan server update |
 
 Folder di luar repo yang dibuat oleh setup:
@@ -71,6 +88,7 @@ Folder di luar repo yang dibuat oleh setup:
 |---|---|
 | `~/esp32-ota/<env>/` | Firmware terbaru yang ditawarkan ke ESP32 (`firmware.bin`, `manifest.txt`) |
 | `~/esp32-results/results.csv` | Hasil tugas yang dikirim dari panel ("Kirim ke Pi") |
+| `~/esp32-chain/` | Rantai blok (`chain.jsonl`), statistik dan node (`pool.json`), data menunggu blok, log transfer ditolak |
 | `~/esp32-tools/` | Salinan skrip flash + venv esptool |
 | `~/esp32-fw-archive/<versi>/<env>/` | Arsip firmware 3 versi terbaru (sama dengan isi branch GitHub `firmware`) |
 
@@ -218,6 +236,17 @@ Di tab 🧮 **Alat → Riwayat tugas**, tombol **Kirim ke Pi** mengirim hasil ke
 - `http://<ip-pi>:8070/results`: tabel di browser.
 - `http://<ip-pi>:8070/results.csv`: unduh CSV.
 - File `~/esp32-results/results.csv` di Pi.
+
+### 8b. Mining bersama dan dompet koin
+
+1. Di panel tiap unit, buka 🧮 **Alat → Tugas** lalu jalankan **Mining bersama (Pi)**. Kalau ingin unit ikut lagi
+   sendiri setelah restart, centang **Ikut mining bersama otomatis** di kartu ⛓️ **Hasil mining di Pi**.
+2. Pantau di `http://<ip-pi>:8070/pool`. Ubah target nol di halaman itu, lalu kelola node di `/pool/node`.
+3. Lihat rantai dan cek keasliannya di `/chain`. Saldo dan transfer ada di `/wallet`.
+4. Kirim koin antar unit dari kartu 👛 **Dompet koin**. Simpan cadangan kunci pribadi di tempat aman.
+5. Uji celah keamanan dompet dengan `python3 tools/uji_dompet.py`.
+
+Rincian ada di [docs/MINING_BLOCKCHAIN_DOMPET.md](docs/MINING_BLOCKCHAIN_DOMPET.md).
 
 ### 9. Simpan ke GitHub
 

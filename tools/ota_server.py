@@ -27,6 +27,7 @@ import functools
 import html
 import http.server
 import io
+import json
 import os
 import socketserver
 import sys
@@ -134,7 +135,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if not uid:
                 return self._send(400, "id kosong", txt)
             return self._send(200, POOL.work(uid, q.get("name", [uid])[0][:40], hs, self.client_address[0],
-                                             q.get("ssid", [""])[0][:32], q.get("fw", [""])[0][:40]), txt)
+                                             q.get("ssid", [""])[0][:32], q.get("fw", [""])[0][:40],
+                                             q.get("addr", [""])[0][:44], q.get("own", [""])[0][:44]), txt)
+        cors = {"Access-Control-Allow-Origin": "*"}
+        if path == "/wallet":
+            return self._send(200, POOL.wallet_page(), "text/html; charset=utf-8")
+        if path == "/wallets.json":
+            return self._send(200, json.dumps(POOL.wallets(), ensure_ascii=False), "application/json; charset=utf-8", cors)
+        if path.startswith("/wallet/") and path.endswith(".json"):
+            addr = path[8:-5]
+            if not pool_chain.wallet.ADDR_RE.match(addr):
+                return self._send(404, "{}", "application/json", cors)
+            return self._send(200, json.dumps(POOL.wallet_info(addr), ensure_ascii=False), "application/json; charset=utf-8", cors)
+        if path == "/wallet/tx.csv":
+            return self._send(200, POOL.tx_csv(), "text/csv; charset=utf-8",
+                              {"Content-Disposition": "attachment; filename=transfer-koin-esp32.csv"})
+        if path == "/pool/node":
+            return self._send(200, POOL.node_page(), "text/html; charset=utf-8")
         if path == "/pool":
             return self._send(200, POOL.pool_page(), "text/html; charset=utf-8")
         if path == "/chain":
@@ -181,7 +198,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         path = self.path.partition("?")[0]
         txt = "text/plain; charset=utf-8"
-        if path in ("/pool/submit", "/pool/offline", "/pool/config", "/chain/add"):
+        if path == "/tx":   # dari browser panel ESP32 (text/plain, tanpa preflight CORS)
+            body = self._body()
+            if body is None:
+                return self._send(413, "status=tolak\nmsg=ukuran data tidak valid\n", txt, {"Access-Control-Allow-Origin": "*"})
+            return self._send(200, POOL.submit_tx(self._kv(body), self.client_address[0]), txt,
+                              {"Access-Control-Allow-Origin": "*"})
+        if path in ("/pool/submit", "/pool/offline", "/pool/config", "/chain/add", "/pool/node"):
             body = self._body()
             if body is None:
                 return self._send(413, "Ukuran data tidak valid", txt)
@@ -197,6 +220,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 except ValueError:
                     return self._send(400, "status=tolak\nmsg=angka tidak valid\n", txt)
             form = {k: v[0] for k, v in parse_qs(body).items()}
+            if path == "/pool/node":
+                POOL.node_action(form)
+                return self._send(303, "", txt, {"Location": "/pool/node"})
             if path == "/pool/config":
                 try:
                     POOL.set_zeros(int(form.get("zeros", "0")))
@@ -253,7 +279,7 @@ def main():
     os.makedirs(ROOT, exist_ok=True)
     handler = functools.partial(Handler, directory=ROOT)
     httpd = Server(("0.0.0.0", PORT), handler)
-    group = publish_mdns()  # noqa: F841
+    group = None if os.environ.get("ESP32_NO_MDNS") else publish_mdns()  # noqa: F841
     # Avahi bisa restart (mis. jaringan berganti); umumkan ulang tiap 10 menit.
     def refresh():
         nonlocal group
@@ -264,7 +290,8 @@ def main():
                     group.Reset()
             except Exception:  # noqa: BLE001
                 pass
-            group = publish_mdns()
+            if not os.environ.get("ESP32_NO_MDNS"):
+                group = publish_mdns()
     threading.Thread(target=refresh, daemon=True).start()
     print("Server update ESP32: http://0.0.0.0:%d/ dari %s, hasil tugas di %s" % (PORT, ROOT, RESULTS), flush=True)
     httpd.serve_forever()

@@ -17,13 +17,13 @@ NEED=0
 
 echo "== 1. Paket sistem"
 missing=""
-for p in git python3 python3-venv python3-dbus avahi-daemon curl; do
+for p in git python3 python3-venv python3-dbus python3-cryptography avahi-daemon curl; do
   dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"
 done
 if [ -n "$missing" ]; then
   todo "pasang paket:  sudo apt update && sudo apt install -y$missing"
 else
-  ok "git, python3, python3-venv, python3-dbus, avahi-daemon, curl"
+  ok "git, python3, python3-venv, python3-dbus, python3-cryptography, avahi-daemon, curl"
 fi
 if id -nG | tr ' ' '\n' | grep -qx dialout; then
   ok "user $USER ada di grup dialout (akses port USB)"

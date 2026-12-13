@@ -3,6 +3,18 @@
 Setiap versi diterbitkan ke server update di Pi dengan `tools/ota_publish.sh`. Nomor lengkapnya `BASE_VERSION+hash git`.
 Semua versi diuji dulu di satu unit sebelum dipasang ke unit lain.
 
+## v2.6 — Dompet koin, node, mode khusus mining (14 Des 2026)
+
+| Versi | Commit | Perubahan |
+|---|---|---|
+| 2.6.0 | tag `v2.6.0` | Dompet koin edukasi: kunci ECDSA secp256k1 per unit (NVS `wallet`, tidak terhapus reset pabrik), alamat `esp1…`, hadiah 50 koin per blok (25 blok offline), transfer bertanda tangan dari kartu 👛 Dompet, Pi menolak tanda tangan palsu, transfer ganda, nonce melompat, dan saldo kurang (dicatat dan ditampilkan). Uji celah dari panel dan `tools/uji_dompet.py`. Cadangan/pulihkan kunci. Alamat penerima hadiah bisa diisi dompet pemilik. Kiriman blok ditandatangani, kunci unit didaftarkan Pi saat pertama (anti pemalsuan ID). Ikut mining bersama otomatis setelah restart/OTA. Kelola node di `/pool/node` (ganti nama, keluarkan, lupakan kunci). Mode khusus mining (hotspot mati, peringatan kalau sumber bukan akses point utama, hotspot darurat setelah 3 menit putus). SHA hardware dipilih otomatis lewat uji cepat; parameter `ringan`. Halaman `/wallet`, unduhan `/wallet/tx.csv`. |
+
+## v2.5 — Mining bersama + blockchain mini (14 Des 2026)
+
+| Versi | Commit | Perubahan |
+|---|---|---|
+| 2.5.0 | `29c8105` | Tugas "Mining bersama (Pi)": Pi membagi header + rentang nonce (~5 dtk), blok pertama menutup tinggi itu, kiriman telat = basi. Identitas penemu (nama, ID, hotspot, firmware) di dalam data yang di-hash. Pi mati: unit menambang sendiri, blok offline disimpan di NVS (maks 5) dan dikirim saat Pi aktif lagi. Riwayat mencatat "🏆 Blok #n ditemukan oleh unit ini". Pi: `/pool` (papan skor), `/chain` (cek keaslian + simulasi pemalsuan), unduh `/chain.json`, `/chain.csv`, `/pool/units.csv`. |
+
 ## v2.4 — Tampilan panel untuk HP (13 Des 2026)
 
 | Versi | Commit | Perubahan |

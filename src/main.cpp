@@ -20,6 +20,9 @@
 // - Update tarik dari server di Pi, alamat dicari otomatis (mDNS + diteruskan lewat rantai) atau manual (URL di panel, tombol "Cek update", cek berkala opsional, verifikasi sha256)
 // - Keamanan: token CSRF untuk semua POST, wajib ganti password admin bawaan,
 //   opsi "panel hanya dari sisi hotspot"
+// - Panel realtime: grafik live (sinyal, lalu lintas, klien, RAM, suhu), log live (salinan Serial),
+//   dan tugas yang dijalankan dari web dengan progres langsung (benchmark matriks, latensi internet).
+//   Setiap bagian panel bisa dilipat; data hanya diambil untuk bagian yang sedang terbuka.
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -34,6 +37,64 @@
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <SHA2Builder.h>
+#include <esp_netif_net_stack.h>
+#include <esp_timer.h>
+#include <lwip/netif.h>
+#include <lwip/pbuf.h>
+#include <stdarg.h>
+
+// ---------- Log ke Serial + buffer untuk panel (log realtime) ----------
+// Semua pesan firmware ditulis lewat Log.print*/Log.printf: keluar di Serial (USB) dan disimpan
+// di buffer cincin 4 KB yang dibaca panel lewat GET /log?from=<posisi>.
+#define LOG_BUF 4096
+class LogTee : public Print {
+ public:
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *b, size_t n) override {
+    Serial.write(b, n);
+    portENTER_CRITICAL(&mux);
+    for (size_t i = 0; i < n; i++) buf[(seq + i) % LOG_BUF] = (char)b[i];
+    seq += n;
+    portEXIT_CRITICAL(&mux);
+    return n;
+  }
+  // Salin teks sejak posisi 'from'. cut = true kalau sebagian sudah tertimpa. Mengembalikan posisi berikutnya.
+  uint32_t readFrom(uint32_t from, String &out, bool &cut) {
+    portENTER_CRITICAL(&mux);
+    uint32_t end = seq;
+    portEXIT_CRITICAL(&mux);
+    uint32_t oldest = end > LOG_BUF ? end - LOG_BUF : 0;
+    cut = false;
+    if (from > end || from < oldest) {  // posisi lama (ESP32 restart) atau sudah tertimpa
+      cut = from != 0 || oldest != 0;
+      from = oldest;
+    }
+    uint32_t n = end - from;
+    if (!n) return end;
+    char *tmp = (char *)malloc(n + 1);
+    if (!tmp) return from;
+    portENTER_CRITICAL(&mux);
+    uint32_t old2 = seq > LOG_BUF ? seq - LOG_BUF : 0;  // bisa bergeser sejak 'end' dibaca
+    if (from < old2) {
+      uint32_t d = old2 - from;
+      from = old2;
+      n = n > d ? n - d : 0;
+      cut = true;
+    }
+    for (uint32_t i = 0; i < n; i++) tmp[i] = buf[(from + i) % LOG_BUF];
+    portEXIT_CRITICAL(&mux);
+    tmp[n] = 0;
+    out = tmp;
+    free(tmp);
+    return from + n;
+  }
+
+ private:
+  char buf[LOG_BUF];
+  uint32_t seq = 0;
+  portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+};
+LogTee Log;
 
 // FW_VERSION dan FW_BUILD diisi otomatis oleh scripts/versioning.py (versi + hash git + tanggal build)
 #ifndef FW_VERSION
@@ -272,7 +333,7 @@ void saveConfig() {
 }
 
 void factoryReset() {
-  Serial.println("[RESET] Menghapus semua pengaturan...");
+  Log.println("[RESET] Menghapus semua pengaturan...");
   prefs.begin("rep", false);
   prefs.clear();
   prefs.end();
@@ -330,7 +391,7 @@ bool fixSubnetConflict() {
   prefs.begin("rep", false);
   prefs.putUInt("ap_ip", cfg.apIpU);
   prefs.end();
-  Serial.printf("[AP] Subnet bentrok dengan WiFi sumber (%s) -> hotspot pindah ke %s, restart\n", ip.toString().c_str(),
+  Log.printf("[AP] Subnet bentrok dengan WiFi sumber (%s) -> hotspot pindah ke %s, restart\n", ip.toString().c_str(),
                 n.toString().c_str());
   restartAt = millis() + 500;
   return true;
@@ -349,7 +410,7 @@ void applyApNetwork(bool force) {
   curDns = (uint32_t)dns;
   WiFi.softAPConfig(apIp(), apIp(), AP_MASK, dhcpStart(), dns);
   naptOn = false;  // diaktifkan (ulang) oleh ensureNapt() setelah AP benar-benar jalan
-  Serial.printf("[AP] DNS klien -> %s\n", dns.toString().c_str());
+  Log.printf("[AP] DNS klien -> %s\n", dns.toString().c_str());
 }
 
 void ensureNapt() {
@@ -358,23 +419,51 @@ void ensureNapt() {
   lastTry = millis();
   if (!WiFi.AP.started()) return;
   naptOn = WiFi.AP.enableNAPT(true);
-  if (naptOn) Serial.println("[AP] NAPT aktif");
+  if (naptOn) Log.println("[AP] NAPT aktif");
+}
+
+// ---------- Penghitung lalu lintas sumber (untuk grafik realtime) ----------
+// Membungkus fungsi input/linkoutput netif STA di lwIP: setiap paket yang masuk/keluar lewat WiFi sumber
+// (termasuk yang diteruskan NAT dari klien hotspot) dihitung bytenya.
+volatile uint32_t staRxBytes = 0, staTxBytes = 0;
+volatile bool cntHooked = false;
+static netif_input_fn origStaIn = nullptr;
+static netif_linkoutput_fn origStaOut = nullptr;
+static err_t cntStaIn(struct pbuf *p, struct netif *n) {
+  if (p) staRxBytes += p->tot_len;
+  return origStaIn(p, n);
+}
+static err_t cntStaOut(struct netif *n, struct pbuf *p) {
+  if (p) staTxBytes += p->tot_len;
+  return origStaOut(n, p);
+}
+void hookStaCounters() {
+  esp_netif_t *en = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+  if (!en) return;
+  struct netif *n = (struct netif *)esp_netif_get_netif_impl(en);
+  if (!n || n->input == cntStaIn || !n->input || !n->linkoutput) return;
+  origStaIn = n->input;
+  origStaOut = n->linkoutput;
+  n->linkoutput = cntStaOut;
+  n->input = cntStaIn;
+  cntHooked = true;
 }
 
 void onWiFiEvent(arduino_event_id_t event, arduino_event_info_t info) {
   switch (event) {
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
       gotIp = true;
+      hookStaCounters();
       break;
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
       staLostEvt = true;
-      Serial.printf("[STA] Terputus (alasan %d)\n", info.wifi_sta_disconnected.reason);
+      Log.printf("[STA] Terputus (alasan %d)\n", info.wifi_sta_disconnected.reason);
       break;
     case ARDUINO_EVENT_WIFI_AP_STACONNECTED:
-      Serial.println("[AP] Klien masuk");
+      Log.println("[AP] Klien masuk");
       break;
     case ARDUINO_EVENT_WIFI_AP_STADISCONNECTED:
-      Serial.println("[AP] Klien keluar");
+      Log.println("[AP] Klien keluar");
       break;
     default:
       break;
@@ -398,7 +487,7 @@ void otaBootCheck() {
     if (run && newL == run->label) {
       uint8_t t = p.getUChar("try", 0) + 1;
       p.putUChar("try", t);
-      Serial.printf("[OTA] Firmware baru belum terbukti sehat, boot ke-%d dari %d\n", t, OTA_MAX_TRIES);
+      Log.printf("[OTA] Firmware baru belum terbukti sehat, boot ke-%d dari %d\n", t, OTA_MAX_TRIES);
       if (t > OTA_MAX_TRIES) {
         const esp_partition_t *old =
             esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, prevL.c_str());
@@ -408,11 +497,11 @@ void otaBootCheck() {
         p.putBool("rb", true);
         p.end();
         if (old && esp_ota_set_boot_partition(old) == ESP_OK) {
-          Serial.printf("[OTA] ROLLBACK ke firmware sebelumnya (%s)\n", prevL.c_str());
+          Log.printf("[OTA] ROLLBACK ke firmware sebelumnya (%s)\n", prevL.c_str());
           delay(200);
           ESP.restart();
         }
-        Serial.println("[OTA] Rollback gagal: partisi lama tidak ditemukan");
+        Log.println("[OTA] Rollback gagal: partisi lama tidak ditemukan");
         return;
       }
       otaPending = true;
@@ -450,7 +539,7 @@ void otaConfirm() {
   p.end();
   otaPending = false;
   otaRolledBack = false;
-  Serial.println("[OTA] Firmware baru sehat, dikonfirmasi");
+  Log.println("[OTA] Firmware baru sehat, dikonfirmasi");
 }
 
 // Tugas sistem, terpisah dari loop(): (1) restart kalau loop() macet, (2) uji kesehatan firmware OTA baru.
@@ -460,7 +549,7 @@ void systemTask(void *) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(2000));
     if (millis() - loopBeat > LOOP_STALL_MS) {
-      Serial.println("[WD] loop() macet lebih dari 60 detik, restart");
+      Log.println("[WD] loop() macet lebih dari 60 detik, restart");
       delay(100);
       ESP.restart();
     }
@@ -480,7 +569,7 @@ void systemTask(void *) {
       if (ok) otaConfirm();
     }
     if (otaPending && millis() - t0 > OTA_CONFIRM_MS) {
-      Serial.println("[OTA] Firmware baru tidak sehat dalam 3 menit, restart");
+      Log.println("[OTA] Firmware baru tidak sehat dalam 3 menit, restart");
       delay(100);
       ESP.restart();
     }
@@ -600,7 +689,7 @@ void pullFinish(PullState st, const String &msg) {
   setPullMsg(msg);
   pullLastAt = millis();
   pullState = st;
-  Serial.printf("[PULL] %s\n", pullMsg);
+  Log.printf("[PULL] %s\n", pullMsg);
 }
 
 void doPull() {
@@ -753,7 +842,7 @@ void connectSrc(int i) {
   WiFi.disconnect(false, false);
   delay(20);
   WiFi.begin(cfg.srcSsid[i].c_str(), cfg.srcPass[i].c_str());
-  Serial.printf("[STA] Menghubungkan ke sumber %d \"%s\"...\n", i + 1, cfg.srcSsid[i].c_str());
+  Log.printf("[STA] Menghubungkan ke sumber %d \"%s\"...\n", i + 1, cfg.srcSsid[i].c_str());
 }
 
 // Sumber berikutnya setelah 'from' (berputar), yang diatur dan tidak sedang diblokir karena loop.
@@ -783,7 +872,7 @@ bool checkChainLoop() {
   if (chain.length() > 200 || chain.indexOf('<') >= 0) chain = "";  // bukan jawaban repeater
   upChain = chain;
   if (chain.length() && (("," + chain + ",").indexOf("," + myId + ",") >= 0)) {
-    Serial.printf("[STA] LOOP: sumber \"%s\" ada di belakang unit ini (rantai %s). Diblokir 10 menit.\n",
+    Log.printf("[STA] LOOP: sumber \"%s\" ada di belakang unit ini (rantai %s). Diblokir 10 menit.\n",
                   cfg.srcSsid[curSrc].c_str(), chain.c_str());
     return true;
   }
@@ -797,7 +886,7 @@ void manageSta() {
     gotIp = false;
     staLostEvt = false;
     staUp = true;
-    Serial.printf("[STA] Terhubung ke sumber %d \"%s\", IP %s, kanal %d, RSSI %d\n", curSrc + 1,
+    Log.printf("[STA] Terhubung ke sumber %d \"%s\", IP %s, kanal %d, RSSI %d\n", curSrc + 1,
                   curSrc >= 0 ? cfg.srcSsid[curSrc].c_str() : "?", WiFi.localIP().toString().c_str(), WiFi.channel(),
                   WiFi.RSSI());
     if (curSrc >= 0 && checkChainLoop()) {
@@ -814,7 +903,7 @@ void manageSta() {
   if (staLostEvt) {
     staLostEvt = false;
     if (staUp && WiFi.status() != WL_CONNECTED) {
-      Serial.println("[STA] Sumber hilang, mulai lagi dari sumber utama");
+      Log.println("[STA] Sumber hilang, mulai lagi dari sumber utama");
       connectSrc(firstSrc());
       return;
     }
@@ -861,7 +950,7 @@ void handleBgScan() {
   WiFi.scanDelete();
   scanOwner = SCAN_IDLE;
   if (best >= 0 && staUp) {
-    Serial.printf("[STA] Sumber %d \"%s\" terlihat lagi, pindah ke sana\n", best + 1, cfg.srcSsid[best].c_str());
+    Log.printf("[STA] Sumber %d \"%s\" terlihat lagi, pindah ke sana\n", best + 1, cfg.srcSsid[best].c_str());
     connectSrc(best);
   }
 }
@@ -870,7 +959,7 @@ void handleBgScan() {
 void wdAction(const String &a) {
   wdLastAction = a;
   wdLastActionAt = millis();
-  Serial.printf("[WD] %s\n", a.c_str());
+  Log.printf("[WD] %s\n", a.c_str());
 }
 
 void recoverInternet() {
@@ -910,7 +999,7 @@ void recoverInternet() {
       wdStage = 3;
       wdRestartCount++;
       lastResetWasWd = 0xA5A5A5A5;
-      Serial.printf("[WD] Internet putus %lu mnt, restart (ke-%u)\n", off / 60000, (unsigned)wdRestartCount);
+      Log.printf("[WD] Internet putus %lu mnt, restart (ke-%u)\n", off / 60000, (unsigned)wdRestartCount);
       delay(200);
       ESP.restart();
     }
@@ -937,16 +1026,16 @@ void startWiFi() {
   const char *apPass = cfg.apPass.length() >= 8 ? cfg.apPass.c_str() : nullptr;
   WiFi.softAP(cfg.apSsid.c_str(), apPass, 1, 0, cfg.maxCli);
   applyApNetwork(true);
-  Serial.printf("[AP] Hotspot \"%s\" di %s, maks %d klien\n", cfg.apSsid.c_str(), WiFi.softAPIP().toString().c_str(),
+  Log.printf("[AP] Hotspot \"%s\" di %s, maks %d klien\n", cfg.apSsid.c_str(), WiFi.softAPIP().toString().c_str(),
                 cfg.maxCli);
 
   if (MDNS.begin(hostName().c_str())) {
     MDNS.addService("http", "tcp", 80);
-    Serial.printf("[mDNS] http://%s.local\n", hostName().c_str());
+    Log.printf("[mDNS] http://%s.local\n", hostName().c_str());
   }
 
   if (hasSrc()) connectSrc(firstSrc());
-  else Serial.println("[STA] Belum ada WiFi sumber, atur lewat panel web");
+  else Log.println("[STA] Belum ada WiFi sumber, atur lewat panel web");
 }
 
 // ---------- LED status ----------
@@ -977,7 +1066,7 @@ void updateLed() {
 
 // ---------- Halaman web ----------
 #define PAGE_STYLE \
-  "body{font-family:system-ui,sans-serif;margin:0;background:#14532d;color:#e2e8f0}" \
+  "body{font-family:system-ui,sans-serif;margin:0;background:#0f172a;color:#e2e8f0}" \
   "main{max-width:520px;margin:auto;padding:16px}h1{font-size:1.3em}h2{font-size:1.05em;margin:0 0 10px}" \
   "h3{font-size:.95em;margin:16px 0 0;color:#cbd5e1}" \
   ".card{background:#1e293b;border-radius:10px;padding:14px;margin-bottom:14px}" \
@@ -993,15 +1082,42 @@ void updateLed() {
   "button.sec{background:#475569}button.dng{background:#b91c1c}button:disabled{opacity:.6}" \
   ".ok{color:#4ade80}.bad{color:#f87171}.warn{color:#fbbf24}small{color:#94a3b8}" \
   ".net{padding:7px 0;cursor:pointer;border-bottom:1px solid #334155}" \
-  "progress{width:100%;margin-top:10px}"
+  "progress{width:100%;margin-top:10px}" \
+  "summary{font-weight:600;font-size:1.05em;cursor:pointer;padding:2px 0}details[open]>summary{margin-bottom:10px}" \
+  "details.sub{border-top:1px solid #334155;padding:8px 0}details.sub>summary{font-size:.95em;color:#cbd5e1}" \
+  "canvas{display:block;width:100%;height:110px;background:#0f172a;border-radius:6px;margin-top:8px}" \
+  "pre{background:#020617;color:#a7f3d0;font-size:.75em;height:280px;overflow:auto;padding:8px;border-radius:6px;" \
+  "white-space:pre-wrap;word-break:break-all;margin:8px 0 0}"
 
 const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>ESP32 Repeater</title><style>%STYLE%</style></head><body><main>
 <h1>ESP32 WiFi Repeater <small>v%FW%</small></h1><small>Build %BUILD%</small>
-<div class="card"><h2>Status</h2><table id="st"><tr><td>Memuat...</td></tr></table></div>
-<div class="card"><h2>Klien hotspot</h2><table id="cl" class="cl"><tr><td>Memuat...</td></tr></table></div>
-<div class="card"><form method="post" action="/save"><input type="hidden" name="csrf" value="%CSRF%">
-<h2>WiFi sumber (yang diperkuat)</h2>
+<small>Ketuk judul bagian untuk membuka atau menutupnya.</small>
+<details class="card" id="d_st" style="margin-top:12px"><summary>Status</summary><table id="st"><tr><td>Memuat...</td></tr></table></details>
+<details class="card" id="d_cl"><summary>Klien hotspot</summary><table id="cl" class="cl"><tr><td>Memuat...</td></tr></table></details>
+<details class="card" id="d_lv"><summary>Grafik realtime</summary>
+<small>Diperbarui tiap detik selama bagian ini terbuka, menampilkan 2 menit terakhir. Lalu lintas = data lewat WiFi sumber
+(termasuk semua klien hotspot).</small>
+<canvas id="c_net"></canvas><canvas id="c_rssi"></canvas><canvas id="c_cl"></canvas><canvas id="c_heap"></canvas><canvas id="c_temp"></canvas>
+</details>
+<details class="card" id="d_log"><summary>Log realtime</summary>
+<small>Pesan yang sama dengan Serial monitor (USB), tanpa kabel. ESP32 menyimpan sekitar 4 KB pesan terakhir.</small>
+<pre id="lg"></pre>
+<label><input type="checkbox" id="las" checked>Gulir otomatis ke pesan terbaru</label>
+<button type="button" class="sec" onclick="$('lg').textContent=''">Bersihkan tampilan</button></details>
+<details class="card" id="d_tk"><summary>Tugas</summary>
+<small>Jalankan program kecil di ESP32 dan lihat progres serta hasilnya langsung. Satu tugas pada satu waktu;
+hotspot tetap berjalan selama tugas dikerjakan.</small>
+<label>Tugas</label><select id="tk" onchange="tkInfo()"></select>
+<div id="tkd"></div>
+<label>Parameter</label><input id="ta" maxlength="40" autocomplete="off">
+<button type="button" id="tb" onclick="tkRun()">Jalankan</button>
+<button type="button" class="sec" id="tsb" onclick="tkStop()" disabled>Hentikan</button>
+<progress id="tp" max="100" value="0"></progress>
+<table style="margin-top:8px"><tr><td>Status</td><td id="ts">-</td></tr><tr><td>Hasil</td><td id="tr">-</td></tr></table>
+<h3>Riwayat</h3><table id="th" class="cl"><tr><td><small>Belum ada</small></td></tr></table></details>
+<details class="card" id="d_set"><summary>Pengaturan</summary><form method="post" action="/save"><input type="hidden" name="csrf" value="%CSRF%">
+<details class="sub"><summary>WiFi sumber (yang diperkuat)</summary>
 <small>Dicoba berurutan. Kalau sumber 1 hilang, pindah ke sumber 2, lalu 3. Kembali ke sumber 1 otomatis kalau muncul lagi.
 Kosongkan SSID untuk menghapus sumber.</small>
 <h3>Sumber 1 (utama)</h3>
@@ -1016,7 +1132,7 @@ Kosongkan SSID untuk menghapus sumber.</small>
 <label>Password</label><input name="p3" type="password" maxlength="64" autocomplete="new-password">
 <button type="button" class="sec" id="sb" onclick="scan()">Pindai jaringan</button>
 <div><small>Klik nama jaringan untuk mengisi kolom SSID yang terakhir dipilih (bergaris biru).</small></div><div id="sl"></div>
-<h2 style="margin-top:20px">Hotspot repeater</h2>
+</details><details class="sub"><summary>Hotspot repeater</summary>
 <label>Nama hotspot</label><input name="ap_ssid" value="%AP_SSID%" maxlength="32" required>
 <label>Password hotspot <small>(min. 8 karakter, kosongkan = tetap)</small></label>
 <input name="ap_pass" type="password" maxlength="63" autocomplete="new-password">
@@ -1028,41 +1144,42 @@ Kosongkan SSID untuk menghapus sumber.</small>
 <input name="unit_name" value="%UNIT_NAME%" maxlength="32" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" autocomplete="off">
 <label>Daya pancar (TX power)</label>
 <select name="tx_pow" id="tx_pow">%TX_OPTS%</select>
-<h2 style="margin-top:20px">Watchdog internet</h2>
+</details><details class="sub"><summary>Watchdog internet</summary>
 <small>Internet dicek dengan menyambung ke 1.1.1.1 / 8.8.8.8. Kalau putus, pemulihan bertahap. Isi 0 untuk mematikan satu tahap.
 Jeda restart berlipat (x2, x4, x8) kalau internet tetap putus, supaya unit tidak restart terus saat sumber utama memang mati.</small>
 <label>Interval cek (detik, 0 = watchdog mati)</label><input name="wd_int" type="number" min="0" max="3600" value="%WD_INT%" required>
 <label>Sambung ulang sumber setelah putus (menit)</label><input name="wd_rc" type="number" min="0" max="1440" value="%WD_RC%" required>
 <label>Pindah ke sumber cadangan setelah (menit)</label><input name="wd_sw" type="number" min="0" max="1440" value="%WD_SW%" required>
 <label>Restart setelah (menit)</label><input name="wd_rs" type="number" min="0" max="1440" value="%WD_RS%" required>
-<h2 style="margin-top:20px">Server update</h2>
+</details><details class="sub"><summary>Server update</summary>
 <label>URL server update manual <small>(kosongkan = cari otomatis lewat mDNS / unit di atas; isi mis. http://192.168.43.10:8070 kalau pencarian gagal)</small></label>
 <input name="upd_url" value="%UPD_URL%" maxlength="100" autocomplete="off" inputmode="url">
 <label>Cek &amp; pasang otomatis tiap (jam, 0 = hanya manual)</label>
 <input name="upd_auto" type="number" min="0" max="720" value="%UPD_AUTO%" required>
-<h2 style="margin-top:20px">Panel admin</h2>
+</details><details class="sub"><summary>Panel admin</summary>
 <label>Password admin baru <small>(user: admin, min. 8 karakter, kosongkan = tetap)</small></label>
 <input name="admin_pass" type="password" maxlength="63" autocomplete="new-password">
 <label><input type="checkbox" name="ap_only" value="1" %AP_ONLY%>Panel hanya bisa dibuka dari sisi hotspot
 <small>(dari jaringan sumber ditolak; unit di belakang rantai tetap bisa diatur lewat hotspot unit berikutnya)</small></label>
-<button type="submit">Simpan &amp; restart</button></form></div>
-<div class="card"><h2>Update dari server (Pi)</h2>
+</details>
+<button type="submit">Simpan &amp; restart</button></form></details>
+<details class="card" id="d_up"><summary>Update dari server (Pi)</summary>
 <small>ESP32 mengunduh firmware dari server update di Pi. Alamat Pi dicari otomatis (mDNS di jaringan "Ap",
 lalu diteruskan ke unit-unit di belakang rantai). Bekerja juga untuk unit di belakang NAT.
 Versi yang pernah gagal (rollback) tidak dipasang ulang otomatis.</small>
 <table style="margin-top:8px"><tr><td>Server</td><td id="uu">-</td></tr><tr><td>Hasil terakhir</td><td id="ur">-</td></tr></table>
 <button type="button" class="sec" onclick="pull(0)">Cek update</button>
-<button type="button" onclick="pull(1)">Pasang dari server</button></div>
-<div class="card"><h2>Unggah firmware manual</h2>
+<button type="button" onclick="pull(1)">Pasang dari server</button></details>
+<details class="card"><summary>Unggah firmware manual</summary>
 <small>Pilih file <b>firmware.bin</b> (bukan firmware.factory.bin) dari folder .pio/build/&lt;env&gt;/. Pengaturan tidak hilang.
 Kalau firmware baru tidak sehat dalam 3 kali boot, unit otomatis kembali ke firmware lama.</small>
 <input type="file" id="fw" accept=".bin" style="margin-top:10px">
 <button type="button" id="ub" onclick="upd()">Unggah &amp; pasang</button>
-<progress id="pg" max="100" value="0" hidden></progress><div id="um"></div></div>
-<div class="card"><h2>Perangkat</h2>
+<progress id="pg" max="100" value="0" hidden></progress><div id="um"></div></details>
+<details class="card"><summary>Perangkat</summary>
 <form method="post" action="/reboot" style="display:inline"><input type="hidden" name="csrf" value="%CSRF%"><button class="sec">Restart</button></form>
 <form method="post" action="/reset" style="display:inline" onsubmit="return confirm('Hapus semua pengaturan dan kembali ke bawaan?')"><input type="hidden" name="csrf" value="%CSRF%"><button class="dng">Reset pabrik</button></form>
-</div></main><script>
+</details></main><script>
 const CSRF='%CSRF%';const $=id=>document.getElementById(id);
 function e(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function bars(r){return r>-55?'sangat kuat':r>-67?'kuat':r>-78?'sedang':'lemah'}
@@ -1102,7 +1219,55 @@ x.open('POST','/update');x.setRequestHeader('X-CSRF-Token',CSRF);x.setRequestHea
 async function pull(i){if(i&&!confirm('Unduh dan pasang firmware dari server? Unit akan restart.'))return;
 $('ur').textContent='Memulai...';try{const r=await fetch('/pull',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:'install='+i});
 $('ur').textContent=await r.text();setTimeout(st,1500)}catch(x){$('ur').textContent='Gagal menghubungi unit'}}
-st();setInterval(st,5000);
+const D=id=>$(id).open;
+function once(f){let b=0;return async()=>{if(b)return;b=1;try{await f()}catch(x){}b=0}}
+const stTick=()=>{if(D('d_st')||D('d_cl')||D('d_up'))st()};
+setInterval(stTick,5000);
+// Grafik realtime
+const LN=120,LV={rssi:[],cl:[],rx:[],tx:[],heap:[],temp:[]};let lvPrev=null;
+function push(a,v){a.push(v);if(a.length>LN)a.shift()}
+function chart(id,title,u,ser,dec,zero){const c=$(id),w=c.clientWidth,h=c.clientHeight,r=window.devicePixelRatio||1;
+c.width=w*r;c.height=h*r;const g=c.getContext('2d');g.scale(r,r);
+let mn=Infinity,mx=-Infinity;ser.forEach(s=>s.v.forEach(v=>{if(v!=null){mn=Math.min(mn,v);mx=Math.max(mx,v)}}));
+if(mn==Infinity){mn=0;mx=1}if(zero)mn=0;if(mx-mn<1){mx=mn+1}const pd=(mx-mn)*0.1;mx+=pd;if(!zero)mn-=pd;
+const top=20,bh=h-top-6;g.strokeStyle='#1e293b';g.beginPath();g.moveTo(0,top+bh/2);g.lineTo(w,top+bh/2);g.stroke();
+ser.forEach(s=>{g.strokeStyle=s.c;g.lineWidth=1.6;g.beginPath();let on=false;const L=s.v.length;
+s.v.forEach((v,i)=>{if(v==null){on=false;return}const x=w-1-(L-1-i)*(w-1)/(LN-1),y=top+bh-(v-mn)/(mx-mn)*bh;on?g.lineTo(x,y):g.moveTo(x,y);on=true});g.stroke()});
+g.font='12px system-ui,sans-serif';g.textAlign='left';let x=6;g.fillStyle='#cbd5e1';g.fillText(title,x,14);x+=g.measureText(title).width+10;
+ser.forEach(s=>{const v=s.v.length?s.v[s.v.length-1]:null;const t=s.n+' '+(v==null?'-':v.toFixed(dec))+(u?' '+u:'');g.fillStyle=s.c;g.fillText(t,x,14);x+=g.measureText(t).width+10});
+g.fillStyle='#64748b';g.textAlign='right';g.font='10px system-ui,sans-serif';g.fillText(mx.toFixed(dec),w-4,top+10);g.fillText(mn.toFixed(dec),w-4,h-8)}
+const lvTick=once(async()=>{if(!D('d_lv'))return;const j=await(await fetch('/live')).json();
+let rx=null,tx=null;if(j.cnt&&lvPrev&&j.t>lvPrev.t){const dt=(j.t-lvPrev.t)/1000;rx=((j.rx-lvPrev.rx)>>>0)/1024/dt;tx=((j.tx-lvPrev.tx)>>>0)/1024/dt}
+lvPrev=j;push(LV.rx,rx);push(LV.tx,tx);push(LV.rssi,j.sta?j.rssi:null);push(LV.cl,j.cl);push(LV.heap,j.heap/1024);push(LV.temp,j.temp);
+chart('c_net',j.cnt?'Lalu lintas':'Lalu lintas (tidak tersedia)','KB/s',[{v:LV.rx,c:'#4ade80',n:'Unduh'},{v:LV.tx,c:'#f472b6',n:'Unggah'}],1,1);
+chart('c_rssi','Sinyal sumber','dBm',[{v:LV.rssi,c:'#60a5fa',n:''}],0);
+chart('c_cl','Klien hotspot','',[{v:LV.cl,c:'#fbbf24',n:''}],0,1);
+chart('c_heap','RAM bebas','KB',[{v:LV.heap,c:'#a78bfa',n:''}],0);
+chart('c_temp','Suhu chip','°C',[{v:LV.temp,c:'#fb923c',n:''}],1)});
+setInterval(lvTick,1000);
+// Log realtime
+let lgPos=0;
+const lgTick=once(async()=>{if(!D('d_log'))return;const r=await fetch('/log?from='+lgPos);let t=await r.text();
+lgPos=+r.headers.get('X-Next')||0;const p=$('lg');if(r.headers.get('X-Cut')=='1'&&p.textContent)t='\n[... sebagian log terlewat ...]\n'+t;
+if(t){p.textContent=(p.textContent+t).slice(-30000);if($('las').checked)p.scrollTop=p.scrollHeight}});
+setInterval(lgTick,1000);
+// Tugas
+let TK=[],tkSeq=-1,TH=[];
+function tkInfo(){const t=TK.find(t=>t.id==$('tk').value);if(!t)return;$('tkd').innerHTML='<small>'+e(t.desc)+'</small>';$('ta').value=t.def}
+function tkShow(j){if(!TK.length&&j.list){TK=j.list;$('tk').innerHTML=TK.map(t=>'<option value="'+e(t.id)+'">'+e(t.label)+'</option>').join('');tkInfo()}
+$('ts').innerHTML=j.run?'<span class=warn>Berjalan: '+e(j.name)+'</span> <small>'+(j.ms/1000).toFixed(1)+' dtk</small>':j.name?'Selesai: '+e(j.name)+' <small>('+(j.ms/1000).toFixed(1)+' dtk)</small>':'Belum ada tugas';
+$('tp').value=j.pct;$('tr').textContent=j.msg||'-';$('tb').disabled=j.run;$('tsb').disabled=!j.run;
+if(!j.run&&j.name&&j.seq!=tkSeq){TH.unshift([new Date().toLocaleTimeString(),j.name,j.msg]);TH=TH.slice(0,8);
+$('th').innerHTML=TH.map(h=>'<tr><td>'+h[0]+'</td><td>'+e(h[1])+': '+e(h[2])+'</td></tr>').join('')}
+if(!j.run)tkSeq=j.seq}
+const tkTick=once(async()=>{if(!D('d_tk'))return;tkShow(await(await fetch('/task')).json())});
+setInterval(tkTick,1000);
+async function tkPost(b){try{const r=await fetch('/task',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:b});
+if(r.status!=200)alert(await r.text())}catch(x){alert('Gagal menghubungi unit')}tkTick()}
+function tkRun(){tkPost('id='+encodeURIComponent($('tk').value)+'&arg='+encodeURIComponent($('ta').value))}
+function tkStop(){tkPost('stop=1')}
+document.querySelectorAll('details.card').forEach(d=>d.addEventListener('toggle',()=>{if(!d.open)return;
+if(d.id=='d_st'||d.id=='d_cl'||d.id=='d_up')st();if(d.id=='d_lv')lvTick();if(d.id=='d_log')lgTick();if(d.id=='d_tk')tkTick()}));
 </script></body></html>)HTML";
 
 const char PASS_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
@@ -1148,7 +1313,7 @@ void sendMsg(const String &title, const String &text, int redirectSec, int code 
   String h = "<!DOCTYPE html><html lang=id><head><meta charset=utf-8>"
              "<meta name=viewport content='width=device-width,initial-scale=1'>";
   if (redirectSec > 0) h += "<meta http-equiv=refresh content='" + String(redirectSec) + ";url=/'>";
-  h += "<style>body{font-family:system-ui,sans-serif;background:#14532d;color:#e2e8f0;padding:24px;max-width:520px;margin:auto}"
+  h += "<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;padding:24px;max-width:520px;margin:auto}"
        "a{color:#60a5fa}</style></head><body><h2>" + title + "</h2><p>" + text + "</p><p><a href='/'>Kembali</a></p></body></html>";
   server.send(code, "text/html; charset=utf-8", h);
 }
@@ -1478,7 +1643,7 @@ void handleUpdateUpload() {
       otaErr = "Sedang mengunduh update dari server, coba lagi nanti";
       return;
     }
-    Serial.printf("[OTA] Mulai: %s\n", u.filename.c_str());
+    Log.printf("[OTA] Mulai: %s\n", u.filename.c_str());
     // Cek ukuran sebelum menulis (header X-FW-Size dikirim panel dan skrip Pi)
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     long fwSize = server.header("X-FW-Size").toInt();
@@ -1512,7 +1677,7 @@ void handleUpdateUpload() {
   } else if (u.status == UPLOAD_FILE_END) {
     if (!otaAuthed || otaErr.length()) return;
     if (!Update.end(true)) otaErr = Update.errorString();
-    else Serial.printf("[OTA] Selesai, %u byte\n", (unsigned)u.totalSize);
+    else Log.printf("[OTA] Selesai, %u byte\n", (unsigned)u.totalSize);
   } else if (u.status == UPLOAD_FILE_ABORTED) {
     if (otaAuthed && Update.isRunning()) Update.abort();
     otaErr = "Unggahan terputus";
@@ -1525,7 +1690,7 @@ void handleUpdateDone() {
     return sendMsg("Gagal", "Token keamanan tidak cocok. Muat ulang halaman panel lalu coba lagi.", 0, 403);
   if (!otaAuthed) return sendMsg("Gagal", "Tidak ada file yang diterima.", 0, 400);
   if (otaErr.length()) {
-    Serial.printf("[OTA] Gagal: %s\n", otaErr.c_str());
+    Log.printf("[OTA] Gagal: %s\n", otaErr.c_str());
     return sendMsg("Update gagal", htmlEsc(otaErr) + ". Firmware lama tetap dipakai.", 0, 500);
   }
   if (!Update.isFinished()) return sendMsg("Update gagal", "File firmware tidak lengkap.", 0, 500);
@@ -1559,6 +1724,250 @@ void handleReset() {
   restartAt = millis() + 1500;
 }
 
+// ---------- Panel realtime ----------
+// GET /live: angka mentah untuk grafik (laju dihitung di browser dari selisih penghitung byte)
+void handleLive() {
+  if (!checkReady()) return;
+  bool sta = staUp && WiFi.status() == WL_CONNECTED;
+  String j = "{\"t\":" + String((unsigned long)millis());
+  j += ",\"sta\":" + String(sta ? "true" : "false");
+  j += ",\"rssi\":" + String(sta ? WiFi.RSSI() : 0);
+  j += ",\"cl\":" + String(WiFi.softAPgetStationNum());
+  j += ",\"cnt\":" + String(cntHooked ? "true" : "false");
+  j += ",\"rx\":" + String((unsigned long)staRxBytes);
+  j += ",\"tx\":" + String((unsigned long)staTxBytes);
+  j += ",\"heap\":" + String((unsigned long)ESP.getFreeHeap());
+  j += ",\"temp\":" + String(temperatureRead(), 1) + "}";
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+
+// GET /log?from=<posisi>: teks log baru sejak posisi itu; header X-Next = posisi berikutnya
+void handleLog() {
+  if (!checkReady()) return;
+  uint32_t from = strtoul(server.arg("from").c_str(), nullptr, 10);
+  String out;
+  bool cut = false;
+  uint32_t next = Log.readFrom(from, out, cut);
+  server.sendHeader("X-Next", String((unsigned long)next));
+  server.sendHeader("X-Cut", cut ? "1" : "0");
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "text/plain; charset=utf-8", out);
+}
+
+// ---------- Tugas yang dijalankan dari panel ----------
+// Pelari tugas umum: setiap tugas = fungsi yang menerima satu string parameter, melaporkan progres lewat
+// jobPct/jobSetMsg dan memeriksa jobCancel. Tugas baru cukup ditambah ke daftar JOBS.
+struct JobDef {
+  const char *id, *label, *desc, *def;
+  void (*fn)(const String &arg);
+};
+portMUX_TYPE jobMux = portMUX_INITIALIZER_UNLOCKED;
+volatile bool jobRun = false, jobCancel = false;
+volatile int jobPct = 0;
+volatile uint32_t jobStart = 0, jobEnd = 0, jobSeq = 0;
+char jobName[48] = "";
+char jobMsg[200] = "";
+String jobArg;
+const JobDef *jobCur = nullptr;
+
+void jobSetMsg(const char *fmt, ...) {
+  char b[200];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(b, sizeof(b), fmt, ap);
+  va_end(ap);
+  portENTER_CRITICAL(&jobMux);
+  memcpy(jobMsg, b, sizeof(jobMsg));
+  portEXIT_CRITICAL(&jobMux);
+}
+
+String jobGetMsg() {
+  char b[200];
+  portENTER_CRITICAL(&jobMux);
+  memcpy(b, jobMsg, sizeof(b));
+  portEXIT_CRITICAL(&jobMux);
+  b[sizeof(b) - 1] = 0;
+  return String(b);
+}
+
+// Benchmark perkalian matriks float NxN (cikal bakal demo matriks terdistribusi: Pi master, ESP32 pekerja)
+void jobMatmul(const String &arg) {
+  int n = 64, r = 10;
+  sscanf(arg.c_str(), "%d,%d", &n, &r);
+  if (n < 8 || n > 96 || r < 1 || r > 500) {
+    jobSetMsg("Parameter salah. Format: ukuran,ulangan (ukuran 8-96, ulangan 1-500), mis. 64,10");
+    return;
+  }
+  size_t sz = (size_t)n * n * sizeof(float);
+  if (ESP.getFreeHeap() < 3 * sz + 40000 || ESP.getMaxAllocHeap() < sz + 8000) {
+    jobSetMsg("RAM tidak cukup untuk %dx%d (butuh %u KB, bebas %u KB)", n, n, (unsigned)(3 * sz / 1024),
+              (unsigned)(ESP.getFreeHeap() / 1024));
+    return;
+  }
+  float *A = (float *)malloc(sz), *B = (float *)malloc(sz), *C = (float *)malloc(sz);
+  if (!A || !B || !C) {
+    free(A);
+    free(B);
+    free(C);
+    jobSetMsg("Gagal mengambil RAM");
+    return;
+  }
+  uint32_t s = 12345;
+  for (int i = 0; i < n * n; i++) {
+    s = s * 1664525u + 1013904223u;
+    A[i] = (float)((s >> 8) & 0xFFFF) / 65536.0f - 0.5f;
+    s = s * 1664525u + 1013904223u;
+    B[i] = (float)((s >> 8) & 0xFFFF) / 65536.0f - 0.5f;
+  }
+  int64_t us = 0;
+  int done = 0;
+  for (int k = 0; k < r && !jobCancel; k++) {
+    int64_t t0 = esp_timer_get_time();
+    for (int i = 0; i < n; i++) {
+      float *ci = C + i * n;
+      const float *ai = A + i * n;
+      for (int j = 0; j < n; j++) ci[j] = 0;
+      for (int q = 0; q < n; q++) {
+        float a = ai[q];
+        const float *bq = B + q * n;
+        for (int j = 0; j < n; j++) ci[j] += a * bq[j];
+      }
+    }
+    us += esp_timer_get_time() - t0;
+    done++;
+    jobPct = done * 100 / r;
+    jobSetMsg("Ulangan %d/%d, %.1f MFLOPS sejauh ini", done, r, 2.0 * n * n * n * done / (double)(us ? us : 1));
+    vTaskDelay(1);  // beri giliran ke tugas lain
+  }
+  double cs = 0;
+  for (int i = 0; i < n * n; i++) cs += C[i];
+  free(A);
+  free(B);
+  free(C);
+  if (!done) {
+    jobSetMsg("Dihentikan sebelum selesai satu ulangan");
+    return;
+  }
+  if (us < 1) us = 1;
+  jobSetMsg("%dx%d, %d ulangan%s: total %.1f ms, %.2f ms per perkalian, %.1f MFLOPS, checksum %.4f", n, n, done,
+            jobCancel ? " (dihentikan)" : "", us / 1000.0, us / 1000.0 / done, 2.0 * n * n * n * done / (double)us, cs);
+}
+
+// Latensi internet: waktu sambung TCP ke 1.1.1.1:53
+void jobLatency(const String &arg) {
+  int cnt = arg.toInt();
+  if (cnt < 1 || cnt > 20) cnt = 5;
+  if (!staUp) {
+    jobSetMsg("WiFi sumber belum terhubung");
+    return;
+  }
+  unsigned mn = 0xFFFFFFFF, mx = 0, sum = 0;
+  int ok = 0, i = 0;
+  for (; i < cnt && !jobCancel; i++) {
+    WiFiClient c;
+    unsigned long t0 = millis();
+    bool good = c.connect(IPAddress(1, 1, 1, 1), 53, 3000);
+    unsigned dt = (unsigned)(millis() - t0);
+    c.stop();
+    if (good) {
+      ok++;
+      sum += dt;
+      if (dt < mn) mn = dt;
+      if (dt > mx) mx = dt;
+      jobSetMsg("Percobaan %d/%d: %u ms", i + 1, cnt, dt);
+    } else {
+      jobSetMsg("Percobaan %d/%d: gagal", i + 1, cnt);
+    }
+    jobPct = (i + 1) * 100 / cnt;
+    vTaskDelay(pdMS_TO_TICKS(300));
+  }
+  if (!ok) jobSetMsg("Semua percobaan gagal (internet putus?)");
+  else jobSetMsg("Ke 1.1.1.1: %d/%d berhasil, min %u ms, rata-rata %u ms, maks %u ms%s", ok, i, mn, sum / ok, mx,
+                 jobCancel ? " (dihentikan)" : "");
+}
+
+const JobDef JOBS[] = {
+    {"matmul", "Benchmark perkalian matriks",
+     "Mengalikan dua matriks float acak berukuran NxN berulang kali dan mengukur kecepatan hitung (MFLOPS). "
+     "Parameter: ukuran,ulangan, mis. 64,10 (ukuran 8-96).",
+     "64,10", jobMatmul},
+    {"latency", "Latensi internet",
+     "Mengukur waktu sambung ke 1.1.1.1 beberapa kali lewat WiFi sumber. Parameter: jumlah percobaan (1-20).", "5",
+     jobLatency},
+};
+
+void jobTask(void *) {
+  const JobDef *d = jobCur;
+  Log.printf("[TUGAS] Mulai: %s (%s)\n", d->label, jobArg.c_str());
+  d->fn(jobArg);
+  jobEnd = millis();
+  Log.printf("[TUGAS] Selesai: %s\n", jobGetMsg().c_str());
+  jobSeq = jobSeq + 1;
+  jobRun = false;
+  vTaskDelete(nullptr);
+}
+
+bool startJob(const String &id, const String &arg, String &err) {
+  if (jobRun) {
+    err = "Masih ada tugas yang berjalan";
+    return false;
+  }
+  for (const JobDef &d : JOBS) {
+    if (id != d.id) continue;
+    jobCur = &d;
+    jobArg = arg.length() ? arg.substring(0, 40) : String(d.def);
+    jobCancel = false;
+    jobPct = 0;
+    strlcpy(jobName, d.label, sizeof(jobName));
+    jobSetMsg("Memulai...");
+    jobStart = millis();
+    jobEnd = 0;
+    jobRun = true;
+    if (xTaskCreatePinnedToCore(jobTask, "job", 6144, nullptr, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS) {
+      jobRun = false;
+      err = "Gagal membuat task";
+      return false;
+    }
+    return true;
+  }
+  err = "Tugas tidak dikenal";
+  return false;
+}
+
+// GET /task: status tugas + daftar tugas;  POST /task: id=..&arg=.. (mulai) atau stop=1
+void handleTask() {
+  if (!checkReady()) return;
+  if (server.method() == HTTP_POST) {
+    if (!checkCsrf()) return;
+    if (server.arg("stop") == "1") {
+      jobCancel = true;
+      server.send(200, "text/plain; charset=utf-8", "Menghentikan...");
+      return;
+    }
+    String err;
+    if (startJob(server.arg("id"), server.arg("arg"), err)) server.send(200, "text/plain; charset=utf-8", "Dimulai");
+    else server.send(409, "text/plain; charset=utf-8", err);
+    return;
+  }
+  unsigned long ms = jobStart ? ((jobRun ? millis() : jobEnd) - jobStart) : 0;
+  String j = "{\"run\":" + String(jobRun ? "true" : "false");
+  j += ",\"name\":\"" + jsonEsc(jobName) + "\"";
+  j += ",\"pct\":" + String((int)jobPct);
+  j += ",\"msg\":\"" + jsonEsc(jobGetMsg()) + "\"";
+  j += ",\"ms\":" + String(ms);
+  j += ",\"seq\":" + String((unsigned long)jobSeq);
+  j += ",\"list\":[";
+  for (size_t i = 0; i < sizeof(JOBS) / sizeof(JOBS[0]); i++) {
+    if (i) j += ",";
+    j += "{\"id\":\"" + String(JOBS[i].id) + "\",\"label\":\"" + jsonEsc(JOBS[i].label) + "\",\"desc\":\"" +
+         jsonEsc(JOBS[i].desc) + "\",\"def\":\"" + jsonEsc(JOBS[i].def) + "\"}";
+  }
+  j += "]}";
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", j);
+}
+
 void startWeb() {
   static const char *hdrs[] = {"X-CSRF-Token", "X-FW-Size"};
   server.collectHeaders(hdrs, 2);
@@ -1573,6 +1982,9 @@ void startWeb() {
   server.on("/updsrv", HTTP_GET, handleUpdSrv);
   server.on("/reboot", HTTP_POST, handleReboot);
   server.on("/reset", HTTP_POST, handleReset);
+  server.on("/live", HTTP_GET, handleLive);
+  server.on("/log", HTTP_GET, handleLog);
+  server.on("/task", handleTask);
   server.onNotFound([]() {
     server.sendHeader("Location", panelUrl() + "/");
     server.send(302, "text/plain", "");
@@ -1584,7 +1996,7 @@ void startWeb() {
 void setup() {
   Serial.begin(115200);
   delay(300);
-  Serial.printf("\n=== ESP32 WiFi Repeater v%s ===\n", FW_VERSION);
+  Log.printf("\n=== ESP32 WiFi Repeater v%s ===\n", FW_VERSION);
   otaBootCheck();  // paling awal: hitung boot firmware baru, rollback kalau perlu
   if (wdRestartMagic != 0x57445243 || esp_reset_reason() == ESP_RST_POWERON) {
     wdRestartMagic = 0x57445243;
@@ -1606,7 +2018,7 @@ void setup() {
   xTaskCreate(systemTask, "sys_wd", 6144, nullptr, 1, nullptr);
   xTaskCreate(inetTask, "inet_chk", 4096, nullptr, 1, nullptr);
   xTaskCreate(discoverTask, "ota_find", 6144, nullptr, 1, nullptr);
-  Serial.printf("[WEB] Panel: %s  (user admin), ID unit %s\n", panelUrl().c_str(), myId.c_str());
+  Log.printf("[WEB] Panel: %s  (user admin), ID unit %s\n", panelUrl().c_str(), myId.c_str());
 }
 
 void loop() {

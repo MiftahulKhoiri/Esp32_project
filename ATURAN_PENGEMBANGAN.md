@@ -95,6 +95,13 @@ Terakhir diperbarui: 12 Desember 2026 (firmware v2.0.0).
 - **Status** di panel dan `/status` harus tetap memuat: daftar klien (MAC, IP, sinyal), status internet
   dan tindakan watchdog terakhir, RAM bebas dan terendah, suhu chip (di ESP32 klasik ditandai perkiraan),
   daya pancar, versi/tanggal build/slot firmware, dan status rollback.
+- **Panel realtime** (sejak v2.1.0): setiap bagian panel berupa lipatan (tertutup bawaan) dan data hanya
+  diambil untuk bagian yang terbuka. Grafik (`GET /live`), log (`GET /log`, salinan semua pesan Serial lewat
+  objek `Log`, buffer 4 KB), dan tugas (`GET/POST /task`). Pesan firmware baru wajib ditulis lewat `Log.printf`,
+  bukan `Serial.printf`, supaya tampil di log web.
+- **Tugas** dijalankan di task FreeRTOS terpisah (satu tugas pada satu waktu), wajib melaporkan progres,
+  memeriksa `jobCancel`, dan mengecek RAM sebelum mengalokasikan memori besar. Tugas baru cukup ditambah ke
+  daftar `JOBS`. Benchmark matriks adalah dasar demo matriks terdistribusi (Pi master, ESP32 pekerja).
 - Kunci NVS yang sudah ada tidak boleh diganti nama tanpa kode migrasi (pengaturan unit tidak boleh hilang
   saat update).
 

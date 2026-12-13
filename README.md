@@ -4,6 +4,25 @@ Firmware buatan sendiri untuk ESP32 (DevKit/WROOM) yang menjadikan ESP32 sebagai
 ESP32 tersambung ke WiFi sumber, memancarkan hotspot sendiri, lalu meneruskan internet lewat NAPT.
 Unit bisa dirantai (unit 1 → unit 2 → …) dan diupdate lewat jaringan dari server update di Raspberry Pi.
 
+## Tampilan panel
+
+Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.4.7:
+
+<table>
+<tr>
+<td align="center"><img src="docs/screenshots/1_dashboard_gelap.jpg" width="200"><br>🏠 Dashboard (tugas berjalan)</td>
+<td align="center"><img src="docs/screenshots/2_dashboard_terang.jpg" width="200"><br>🏠 Dashboard, tema terang</td>
+<td align="center"><img src="docs/screenshots/3_pantau.jpg" width="200"><br>📊 Pantau: status jaringan</td>
+<td align="center"><img src="docs/screenshots/4_alat_mining.jpg" width="200"><br>🧮 Alat: log realtime + simulasi mining</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/5_riwayat.jpg" width="200"><br>📋 Riwayat hasil tugas</td>
+<td align="center"><img src="docs/screenshots/6_pengaturan.jpg" width="200"><br>⚙️ Pengaturan: 3 WiFi sumber</td>
+<td align="center"><img src="docs/screenshots/7_sistem.jpg" width="200"><br>🛠️ Sistem: informasi unit</td>
+<td align="center"><img src="docs/screenshots/8_konfirmasi.jpg" width="200"><br>🔄 Update dari server Pi</td>
+</tr>
+</table>
+
 ## Fitur
 
 - **Mode AP+STA dengan NAPT**: hingga 10 klien per unit. Subnet hotspot otomatis bergeser kalau bentrok dengan sumber.
@@ -40,6 +59,7 @@ Unit bisa dirantai (unit 1 → unit 2 → …) dan diupdate lewat jaringan dari 
 | `tools/fw_archive.sh` | Simpan firmware ke `~/esp32-fw-archive` dan ke branch GitHub `firmware`, hanya 3 versi terbaru |
 | `tools/update_app.sh` | Flash lewat USB tanpa menghapus pengaturan (aplikasi + otadata), coba ulang 3x |
 | `tools/ota_update.sh` | Dorong firmware langsung ke unit lewat jaringan (cadangan kalau pull OTA tidak bisa) |
+| `tools/screenshots.py` | Membuat tangkapan layar panel tanpa ESP32 (data contoh + Chromium headless) ke `docs/screenshots/` |
 | `ATURAN_PENGEMBANGAN.md` | Aturan pengembangan proyek ini (wajib dibaca sebelum mengubah kode) |
 | `CHANGELOG.md` | Riwayat versi v2.0 sampai sekarang |
 | `docs/CARA_KERJA_FIRMWARE_V2.md` | Cara kerja firmware: sumber cadangan, loop, OTA, rollback, watchdog, keamanan |

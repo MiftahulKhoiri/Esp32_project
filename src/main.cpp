@@ -1093,19 +1093,19 @@ const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta ch
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>ESP32 Repeater</title><style>%STYLE%</style></head><body><main>
 <h1>ESP32 WiFi Repeater <small>v%FW%</small></h1><small>Build %BUILD%</small>
 <small>Ketuk judul bagian untuk membuka atau menutupnya.</small>
-<details class="card" id="d_st" style="margin-top:12px"><summary>Status</summary><table id="st"><tr><td>Memuat...</td></tr></table></details>
-<details class="card" id="d_cl"><summary>Klien hotspot</summary><table id="cl" class="cl"><tr><td>Memuat...</td></tr></table></details>
-<details class="card" id="d_lv"><summary>Grafik realtime</summary>
+<details class="card" id="d_st" style="margin-top:12px"><summary>🩺 Status</summary><table id="st"><tr><td>Memuat...</td></tr></table></details>
+<details class="card" id="d_cl"><summary>📱 Klien hotspot</summary><table id="cl" class="cl"><tr><td>Memuat...</td></tr></table></details>
+<details class="card" id="d_lv"><summary>📈 Grafik realtime</summary>
 <small>Diperbarui tiap detik selama bagian ini terbuka, menampilkan 2 menit terakhir. Lalu lintas = data lewat WiFi sumber
 (termasuk semua klien hotspot).</small>
 <canvas id="c_net"></canvas><canvas id="c_rssi"></canvas><canvas id="c_cl"></canvas><canvas id="c_heap"></canvas><canvas id="c_temp"></canvas>
 </details>
-<details class="card" id="d_log"><summary>Log realtime</summary>
+<details class="card" id="d_log"><summary>📜 Log realtime</summary>
 <small>Pesan yang sama dengan Serial monitor (USB), tanpa kabel. ESP32 menyimpan sekitar 4 KB pesan terakhir.</small>
 <pre id="lg"></pre>
 <label><input type="checkbox" id="las" checked>Gulir otomatis ke pesan terbaru</label>
 <button type="button" class="sec" onclick="$('lg').textContent=''">Bersihkan tampilan</button></details>
-<details class="card" id="d_tk"><summary>Tugas</summary>
+<details class="card" id="d_tk"><summary>🧮 Tugas</summary>
 <small>Jalankan program kecil di ESP32 dan lihat progres serta hasilnya langsung. Satu tugas pada satu waktu;
 hotspot tetap berjalan selama tugas dikerjakan.</small>
 <label>Tugas</label><select id="tk" onchange="tkInfo()"></select>
@@ -1116,8 +1116,8 @@ hotspot tetap berjalan selama tugas dikerjakan.</small>
 <progress id="tp" max="100" value="0"></progress>
 <table style="margin-top:8px"><tr><td>Status</td><td id="ts">-</td></tr><tr><td>Hasil</td><td id="tr">-</td></tr></table>
 <h3>Riwayat</h3><table id="th" class="cl"><tr><td><small>Belum ada</small></td></tr></table></details>
-<details class="card" id="d_set"><summary>Pengaturan</summary><form method="post" action="/save"><input type="hidden" name="csrf" value="%CSRF%">
-<details class="sub"><summary>WiFi sumber (yang diperkuat)</summary>
+<details class="card" id="d_set"><summary>⚙️ Pengaturan</summary><form method="post" action="/save"><input type="hidden" name="csrf" value="%CSRF%">
+<details class="sub"><summary>📶 WiFi sumber (yang diperkuat)</summary>
 <small>Dicoba berurutan. Kalau sumber 1 hilang, pindah ke sumber 2, lalu 3. Kembali ke sumber 1 otomatis kalau muncul lagi.
 Kosongkan SSID untuk menghapus sumber.</small>
 <h3>Sumber 1 (utama)</h3>
@@ -1132,7 +1132,7 @@ Kosongkan SSID untuk menghapus sumber.</small>
 <label>Password</label><input name="p3" type="password" maxlength="64" autocomplete="new-password">
 <button type="button" class="sec" id="sb" onclick="scan()">Pindai jaringan</button>
 <div><small>Klik nama jaringan untuk mengisi kolom SSID yang terakhir dipilih (bergaris biru).</small></div><div id="sl"></div>
-</details><details class="sub"><summary>Hotspot repeater</summary>
+</details><details class="sub"><summary>📡 Hotspot repeater</summary>
 <label>Nama hotspot</label><input name="ap_ssid" value="%AP_SSID%" maxlength="32" required>
 <label>Password hotspot <small>(min. 8 karakter, kosongkan = tetap)</small></label>
 <input name="ap_pass" type="password" maxlength="63" autocomplete="new-password">
@@ -1144,39 +1144,39 @@ Kosongkan SSID untuk menghapus sumber.</small>
 <input name="unit_name" value="%UNIT_NAME%" maxlength="32" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" autocomplete="off">
 <label>Daya pancar (TX power)</label>
 <select name="tx_pow" id="tx_pow">%TX_OPTS%</select>
-</details><details class="sub"><summary>Watchdog internet</summary>
+</details><details class="sub"><summary>🛡️ Watchdog internet</summary>
 <small>Internet dicek dengan menyambung ke 1.1.1.1 / 8.8.8.8. Kalau putus, pemulihan bertahap. Isi 0 untuk mematikan satu tahap.
 Jeda restart berlipat (x2, x4, x8) kalau internet tetap putus, supaya unit tidak restart terus saat sumber utama memang mati.</small>
 <label>Interval cek (detik, 0 = watchdog mati)</label><input name="wd_int" type="number" min="0" max="3600" value="%WD_INT%" required>
 <label>Sambung ulang sumber setelah putus (menit)</label><input name="wd_rc" type="number" min="0" max="1440" value="%WD_RC%" required>
 <label>Pindah ke sumber cadangan setelah (menit)</label><input name="wd_sw" type="number" min="0" max="1440" value="%WD_SW%" required>
 <label>Restart setelah (menit)</label><input name="wd_rs" type="number" min="0" max="1440" value="%WD_RS%" required>
-</details><details class="sub"><summary>Server update</summary>
+</details><details class="sub"><summary>🖥️ Server update</summary>
 <label>URL server update manual <small>(kosongkan = cari otomatis lewat mDNS / unit di atas; isi mis. http://192.168.43.10:8070 kalau pencarian gagal)</small></label>
 <input name="upd_url" value="%UPD_URL%" maxlength="100" autocomplete="off" inputmode="url">
 <label>Cek &amp; pasang otomatis tiap (jam, 0 = hanya manual)</label>
 <input name="upd_auto" type="number" min="0" max="720" value="%UPD_AUTO%" required>
-</details><details class="sub"><summary>Panel admin</summary>
+</details><details class="sub"><summary>🔐 Panel admin</summary>
 <label>Password admin baru <small>(user: admin, min. 8 karakter, kosongkan = tetap)</small></label>
 <input name="admin_pass" type="password" maxlength="63" autocomplete="new-password">
 <label><input type="checkbox" name="ap_only" value="1" %AP_ONLY%>Panel hanya bisa dibuka dari sisi hotspot
 <small>(dari jaringan sumber ditolak; unit di belakang rantai tetap bisa diatur lewat hotspot unit berikutnya)</small></label>
 </details>
 <button type="submit">Simpan &amp; restart</button></form></details>
-<details class="card" id="d_up"><summary>Update dari server (Pi)</summary>
+<details class="card" id="d_up"><summary>🔄 Update dari server (Pi)</summary>
 <small>ESP32 mengunduh firmware dari server update di Pi. Alamat Pi dicari otomatis (mDNS di jaringan "Ap",
 lalu diteruskan ke unit-unit di belakang rantai). Bekerja juga untuk unit di belakang NAT.
 Versi yang pernah gagal (rollback) tidak dipasang ulang otomatis.</small>
 <table style="margin-top:8px"><tr><td>Server</td><td id="uu">-</td></tr><tr><td>Hasil terakhir</td><td id="ur">-</td></tr></table>
 <button type="button" class="sec" onclick="pull(0)">Cek update</button>
 <button type="button" onclick="pull(1)">Pasang dari server</button></details>
-<details class="card"><summary>Unggah firmware manual</summary>
+<details class="card"><summary>📤 Unggah firmware manual</summary>
 <small>Pilih file <b>firmware.bin</b> (bukan firmware.factory.bin) dari folder .pio/build/&lt;env&gt;/. Pengaturan tidak hilang.
 Kalau firmware baru tidak sehat dalam 3 kali boot, unit otomatis kembali ke firmware lama.</small>
 <input type="file" id="fw" accept=".bin" style="margin-top:10px">
 <button type="button" id="ub" onclick="upd()">Unggah &amp; pasang</button>
 <progress id="pg" max="100" value="0" hidden></progress><div id="um"></div></details>
-<details class="card"><summary>Perangkat</summary>
+<details class="card"><summary>🔌 Perangkat</summary>
 <form method="post" action="/reboot" style="display:inline"><input type="hidden" name="csrf" value="%CSRF%"><button class="sec">Restart</button></form>
 <form method="post" action="/reset" style="display:inline" onsubmit="return confirm('Hapus semua pengaturan dan kembali ke bawaan?')"><input type="hidden" name="csrf" value="%CSRF%"><button class="dng">Reset pabrik</button></form>
 </details></main><script>

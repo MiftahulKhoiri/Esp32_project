@@ -1161,6 +1161,8 @@ void updateLed() {
   ".ib{float:right;display:inline-block;width:22px;height:22px;line-height:20px;box-sizing:border-box;border:1.5px solid #64748b;border-radius:50%;" \
   "text-align:center;font-size:.75em;font-weight:700;color:#94a3b8;cursor:pointer;margin-left:6px}.shi .ib{background:#2563eb;border-color:#2563eb;color:#fff}" \
   ".card:not(.shi) .hint{display:none!important}" \
+  ".plk{display:block;padding:10px 12px;margin:6px 0;border-radius:8px;background:#0f172a;border:1px solid #334155;text-decoration:none;color:inherit}" \
+  ".lt .plk{background:#f8fafc;border-color:#cbd5e1}" \
   ".card>small.hint,.card>div>small.hint{display:block;background:#0f172a;border-left:3px solid #2563eb;padding:8px 10px;border-radius:6px;margin:8px 0}" \
   ".lt .card>small.hint,.lt .card>div>small.hint{background:#f1f5f9}" \
   ".tsel button{margin-right:8px}.tsel button.on{outline:2px solid #60a5fa}" \
@@ -1223,6 +1225,10 @@ hotspot tetap berjalan selama tugas dikerjakan.</small>
 <button type="button" class="sec" onclick="tkCsv()">&#128190; Unduh CSV</button>
 <button type="button" class="dng" onclick="ask('&#128465;','Hapus riwayat?','Semua hasil tugas yang tersimpan di ESP32 akan dihapus.','Hapus',1).then(o=>o&&tkPost('clear=1'))">&#128465; Hapus riwayat</button>
 <div id="tks" style="margin-top:8px"></div></details>
+<details class="card" id="d_pool"><summary>⛓️ Hasil mining di Pi</summary>
+<small>Rantai blok dan statistik "Mining bersama" disimpan di server Pi. Buka halamannya atau unduh hasilnya
+(JSON bisa diverifikasi ulang, CSV untuk spreadsheet). Ponsel harus bisa menjangkau Pi lewat rantai repeater.</small>
+<div id="pl">Mencari alamat Pi...</div></details>
 <form id="fset" method="post" action="/save"><input type="hidden" name="csrf" value="%CSRF%"></form>
 <details class="card" id="d_wifi"><summary>📶 WiFi sumber</summary>
 <small>Dicoba berurutan. Kalau sumber 1 hilang, pindah ke sumber 2, lalu 3. Kembali ke sumber 1 otomatis kalau muncul lagi.
@@ -1444,9 +1450,12 @@ function tkStop(){tkPost('stop=1')}
 function saveOpen(){try{localStorage.setItem('esp_open',JSON.stringify([...document.querySelectorAll('details.card')].filter(d=>d.open).map(d=>d.id)))}catch(x){}}
 $('fset').addEventListener('submit',()=>toast('Menyimpan... unit akan restart'));
 document.querySelectorAll('details.card').forEach(d=>d.addEventListener('toggle',()=>{saveOpen();if(!d.open)return;
-if(d.id=='d_st'||d.id=='d_cl'||d.id=='d_up'||d.id=='d_inf')st();if(d.id=='d_lv')lvTick();if(d.id=='d_log')lgTick();if(d.id=='d_tk'||d.id=='d_th')tkTick()}));
+if(d.id=='d_st'||d.id=='d_cl'||d.id=='d_up'||d.id=='d_inf')st();if(d.id=='d_lv')lvTick();if(d.id=='d_log')lgTick();if(d.id=='d_tk'||d.id=='d_th')tkTick();if(d.id=='d_pool')poolLinks()}));
+async function poolLinks(){try{const u=(await(await fetch('/status')).json()).upd_url;if(!u){$('pl').innerHTML='Alamat Pi belum ditemukan. Isi URL manual di Pengaturan &rarr; Server update.';return}
+const L=[['/pool','\u26CF\uFE0F Halaman mining'],['/chain','\u26D3\uFE0F Rantai blok + cek keaslian'],['/chain.json','\u{1F4BE} Unduh rantai (JSON)'],['/chain.csv','\u{1F4CA} Unduh rantai (CSV)'],['/pool/units.csv','\u{1F4C8} Unduh statistik unit (CSV)']];
+$('pl').innerHTML=L.map(x=>'<a class="plk" target="_blank" rel="noopener" href="'+u+x[0]+'">'+x[1]+'</a>').join('')}catch(x){$('pl').textContent='Gagal membaca status'}}
 // Menu utama di bawah: hanya bagian dari kelompok terpilih yang tampil
-const TABS={home:['',[]],pantau:['\u{1F4CA} Pantau',['d_st','d_cl','d_lv']],alat:['\u{1F9EE} Alat',['d_log','d_tk','d_th']],
+const TABS={home:['',[]],pantau:['\u{1F4CA} Pantau',['d_st','d_cl','d_lv']],alat:['\u{1F9EE} Alat',['d_log','d_tk','d_th','d_pool']],
 atur:['\u2699\uFE0F Pengaturan',['d_wifi','d_hs','d_wd','d_us','d_sec','d_tp']],sistem:['\u{1F6E0}\uFE0F Sistem',['d_inf','d_up','d_fw','d_dev']]};
 function tab(g){if(!TABS[g])g='home';const ids=TABS[g][1];const h=g=='home';
 $('dash').style.display=h?'block':'none';$('top').style.display=h?'none':'';
@@ -2376,6 +2385,394 @@ void jobMining(const String &arg) {
   Log.printf("[MINING] Selesai: %u blok, %llu percobaan, %.1f kH/s\n", (unsigned)blocks, (unsigned long long)totalTries, khs);
 }
 
+// ---------- Mining bersama (pool di Pi) + blockchain mini ----------
+// Pi (tools/pool_chain.py di ota_server.py) membagikan header blok rantai bersama: tiap unit mendapat
+// header sendiri (data blok diawali catatan hadiah atas nama unit) dan rentang nonce sendiri lewat
+// GET /pool/work, lalu melapor lewat POST /pool/submit. ESP32 yang menyambung keluar, jadi bekerja juga
+// di belakang NAT. Potongan kerja ~5 detik, jadi begitu satu unit menemukan blok, unit lain cepat pindah
+// ke blok berikutnya (kiriman telat untuk blok yang sudah ditutup dihitung "basi" oleh Pi).
+// Kalau Pi tidak bisa dihubungi, unit menambang sendiri (mode offline). Blok yang ditemukan disimpan di
+// NVS (maks 5, tahan restart) lalu dikirim ke Pi (POST /pool/offline) begitu Pi aktif lagi. Fungsi
+// repeater tidak terpengaruh sama sekali.
+#define POOLQ_MAX 5
+
+struct PoolSt {
+  uint64_t tries, rateTries;
+  uint32_t accepted, stale, offFound, offSent, height;
+  int zeros, bestZ, wBestZ, qn;
+  uint8_t best[32], wBest[32], prev[32];
+  float khs;
+  bool online;
+  int64_t t0, lastMsg, lastLog, rateT, endUs;
+};
+static PoolSt *ps = nullptr;
+void histAdd(const char *name, const char *arg, const String &msg);
+
+struct PoolWork {
+  String job;
+  uint32_t ext, start, count, height;
+  int zeros;
+  uint8_t hdr[80];
+};
+
+static String toHex(const uint8_t *b, size_t n) {
+  static const char *hx = "0123456789abcdef";
+  String s;
+  s.reserve(n * 2);
+  for (size_t i = 0; i < n; i++) {
+    s += hx[b[i] >> 4];
+    s += hx[b[i] & 15];
+  }
+  return s;
+}
+
+static bool fromHex(const String &s, uint8_t *out, size_t n) {
+  if (s.length() != n * 2) return false;
+  for (size_t i = 0; i < n; i++) {
+    int v = 0;
+    for (int k = 0; k < 2; k++) {
+      char c = s[i * 2 + k];
+      int d = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+      if (d < 0) return false;
+      v = v * 16 + d;
+    }
+    out[i] = v;
+  }
+  return true;
+}
+
+static String urlEnc(const String &s) {
+  static const char *hx = "0123456789ABCDEF";
+  String o;
+  for (size_t i = 0; i < s.length(); i++) {
+    uint8_t c = s[i];
+    if (isalnum(c) || c == '-' || c == '_' || c == '.') o += (char)c;
+    else {
+      o += '%';
+      o += hx[c >> 4];
+      o += hx[c & 15];
+    }
+  }
+  return o;
+}
+
+static int poolQCount() {
+  Preferences p;
+  if (!p.begin("pool", true)) return 0;
+  int n = p.getUChar("n", 0);
+  p.end();
+  return n;
+}
+
+static void poolQAdd(const String &rec) {
+  Preferences p;
+  if (!p.begin("pool", false)) return;
+  int n = p.getUChar("n", 0);
+  if (n >= POOLQ_MAX) {  // penuh: buang yang paling lama
+    for (int i = 0; i < n - 1; i++) p.putString(("q" + String(i)).c_str(), p.getString(("q" + String(i + 1)).c_str(), ""));
+    n = POOLQ_MAX - 1;
+  }
+  p.putString(("q" + String(n)).c_str(), rec);
+  p.putUChar("n", n + 1);
+  p.end();
+}
+
+// Kirim antrean blok offline ke Pi. Yang sudah dijawab Pi (diterima/duplikat/tolak) dihapus dari antrean.
+static void poolQFlush(const String &base) {
+  Preferences p;
+  if (!p.begin("pool", false)) return;
+  int n = p.getUChar("n", 0), i = 0;
+  if (n) Log.printf("[POOL] Mengirim %d blok offline ke Pi\n", n);
+  for (; i < n; i++) {
+    String rec = p.getString(("q" + String(i)).c_str(), "");
+    if (!rec.length()) continue;
+    HTTPClient http;
+    http.setConnectTimeout(3000);
+    http.setTimeout(5000);
+    if (!http.begin(base + "/pool/offline")) break;
+    http.addHeader("Content-Type", "text/plain");
+    int code = http.POST("id=" + myId + "\nname=" + hostName() + "\n" + rec);
+    String r = code > 0 ? http.getString() : "";
+    http.end();
+    if (code <= 0 || code >= 500) break;
+    String st = kvGet(r, "status");
+    if (st == "diterima") ps->offSent++;
+    Log.printf("[POOL] Blok offline %d/%d: %s\n", i + 1, n, st.length() ? st.c_str() : ("HTTP " + String(code)).c_str());
+  }
+  int k = 0;  // geser yang belum terkirim ke depan
+  for (int j = i; j < n; j++, k++)
+    if (j != k) p.putString(("q" + String(k)).c_str(), p.getString(("q" + String(j)).c_str(), ""));
+  for (int j = k; j < n; j++) p.remove(("q" + String(j)).c_str());
+  p.putUChar("n", k);
+  p.end();
+  ps->qn = k;
+}
+
+static void poolProgress(bool force) {
+  int64_t tn = esp_timer_get_time();
+  if (!force && tn - ps->lastMsg < 2000000) return;
+  double dt = (tn - ps->rateT) / 1e6;
+  if (dt >= 1) {
+    ps->khs = (ps->tries - ps->rateTries) / dt / 1000;
+    ps->rateT = tn;
+    ps->rateTries = ps->tries;
+  }
+  ps->lastMsg = tn;
+  if (ps->endUs) {
+    int pct = (int)((tn - ps->t0) * 100 / (ps->endUs - ps->t0));
+    jobPct = pct > 99 ? 99 : pct;
+  }
+  char hex[65];
+  hashHex(ps->best, hex);
+  String tr = grp(ps->tries);
+  jobSetMsg("Mode: %s\nBlok rantai: #%u, target %d nol\nKecepatan: %.1f kH/s\nPercobaan: %s\n"
+            "Blok diterima Pi: %u (basi %u)\nBlok offline: %u ditemukan, %u terkirim, %d antre\nHash terbaik: %.12s... (%d nol)",
+            ps->online ? "Bersama (Pi aktif)" : "Sendiri (Pi tidak aktif)", (unsigned)ps->height, ps->zeros, ps->khs,
+            tr.c_str(), (unsigned)ps->accepted, (unsigned)ps->stale, (unsigned)ps->offFound, (unsigned)ps->offSent, ps->qn,
+            hex, ps->bestZ < 0 ? 0 : ps->bestZ);
+  if (tn - ps->lastLog >= 10000000) {
+    ps->lastLog = tn;
+    Log.printf("[POOL] %s: %s percobaan, %.1f kH/s, terbaik %d nol, blok diterima %u\n", ps->online ? "Bersama" : "Sendiri",
+               tr.c_str(), ps->khs, ps->bestZ < 0 ? 0 : ps->bestZ, (unsigned)ps->accepted);
+  }
+}
+
+// 1 = ketemu, 0 = rentang selesai, 2 = batas potongan waktu, -1 = dihentikan / waktu tugas habis
+static int poolScan(uint8_t *hdr, uint32_t start, uint32_t count, int zeros, int64_t chunkEnd, SHA256Builder &sh,
+                    uint32_t &nonceOut, uint32_t &done, uint8_t *hOut) {
+  uint8_t h[32];
+  done = 0;
+  for (uint32_t i = 0; i < count; i++) {
+    uint32_t n = start + i;
+    put32(hdr + 76, n);
+    sha256d(hdr, 80, h, sh);
+    done++;
+    ps->tries++;
+    int z = leadingZeros(h);
+    if (z > ps->wBestZ) {
+      ps->wBestZ = z;
+      memcpy(ps->wBest, h, 32);
+    }
+    if (z > ps->bestZ) {
+      ps->bestZ = z;
+      memcpy(ps->best, h, 32);
+      if (z >= 3) {
+        char hex[65];
+        hashHex(h, hex);
+        Log.printf("[POOL] Hash terbaik baru: %d nol\n[POOL]   %s\n", z, hex);
+      }
+    }
+    if (z >= zeros) {
+      nonceOut = n;
+      memcpy(hOut, h, 32);
+      return 1;
+    }
+    if ((done & 1023) == 0) {
+      if (jobCancel) return -1;
+      int64_t tn = esp_timer_get_time();
+      if (ps->endUs && tn >= ps->endUs) return -1;
+      if (chunkEnd && tn >= chunkEnd) return 2;
+      poolProgress(false);
+      vTaskDelay(1);  // beri giliran ke repeater
+    }
+  }
+  return 0;
+}
+
+static bool poolGetWork(const String &base, PoolWork &w) {
+  HTTPClient http;
+  http.setConnectTimeout(3000);
+  http.setTimeout(5000);
+  String url = base + "/pool/work?id=" + myId + "&name=" + urlEnc(hostName()) + "&hs=" + String((uint32_t)(ps->khs * 1000)) +
+               "&ssid=" + urlEnc(cfg.apSsid) + "&fw=" + urlEnc(FW_VERSION);
+  if (!http.begin(url)) return false;
+  int code = http.GET();
+  String b = code == 200 ? http.getString() : "";
+  http.end();
+  if (code != 200) return false;
+  w.job = kvGet(b, "job");
+  if (!w.job.length() || !fromHex(kvGet(b, "hdr"), w.hdr, 76)) return false;
+  w.ext = strtoul(kvGet(b, "ext").c_str(), nullptr, 10);
+  w.start = strtoul(kvGet(b, "start").c_str(), nullptr, 10);
+  w.count = strtoul(kvGet(b, "count").c_str(), nullptr, 10);
+  w.height = strtoul(kvGet(b, "height").c_str(), nullptr, 10);
+  w.zeros = kvGet(b, "zeros").toInt();
+  return w.count > 0 && w.zeros >= 1 && w.zeros <= 15;
+}
+
+static String poolSubmit(const String &base, const PoolWork &w, uint32_t tries, uint32_t ms, bool found, uint32_t nonce) {
+  char hex[65];
+  hashHex(ps->wBest, hex);
+  String body = "id=" + myId + "\nname=" + hostName() + "\njob=" + w.job + "\next=" + String(w.ext) + "\nstart=" +
+                String(w.start) + "\ntries=" + String(tries) + "\nms=" + String(ms) + "\nbestz=" +
+                String(ps->wBestZ < 0 ? 0 : ps->wBestZ) + "\nbest=" + hex;
+  if (found) body += "\nnonce=" + String(nonce);
+  for (int attempt = 0; attempt < (found ? 3 : 1); attempt++) {  // blok yang ketemu dicoba kirim 3x
+    HTTPClient http;
+    http.setConnectTimeout(3000);
+    http.setTimeout(5000);
+    if (!http.begin(base + "/pool/submit")) return "";
+    http.addHeader("Content-Type", "text/plain");
+    int code = http.POST(body);
+    String r = code > 0 ? http.getString() : "";
+    http.end();
+    if (code > 0) return r.length() ? r : String("status=http") + code;
+    vTaskDelay(pdMS_TO_TICKS(2000));
+  }
+  return "";
+}
+
+// Parameter: kosong (sampai dihentikan) atau batas waktu dalam detik
+void jobPool(const String &arg) {
+  String a = arg;
+  a.trim();
+  long maxSec = a.length() ? a.toInt() : 0;
+  if (maxSec < 0 || maxSec > 86400 || (a.length() && maxSec == 0)) {
+    jobSetMsg("Parameter: kosong (sampai dihentikan) atau batas waktu 1-86400 detik, mis. 600");
+    return;
+  }
+  PoolSt st;
+  memset(&st, 0, sizeof(st));
+  st.zeros = 6;
+  st.bestZ = st.wBestZ = -1;
+  memset(st.best, 0xff, 32);
+  st.t0 = st.rateT = st.lastMsg = st.lastLog = esp_timer_get_time();
+  st.endUs = maxSec ? st.t0 + (int64_t)maxSec * 1000000 : 0;
+  st.qn = poolQCount();
+  ps = &st;
+  SHA256Builder sh;
+  PoolWork w;
+  uint8_t offHdr[80], h[32];
+  char offData[100] = "";
+  bool offActive = false, stop = false;
+  uint32_t offNonce = 0, lastDisc = 0;
+  int mode = -1;  // -1 belum, 0 sendiri, 1 bersama
+  String won;     // tinggi blok yang ditemukan unit ini
+  Log.printf("[POOL] Mining bersama mulai: unit %s (%s)%s\n", hostName().c_str(), myId.c_str(),
+             maxSec ? (", batas " + String(maxSec) + " dtk").c_str() : "");
+  if (st.qn) Log.printf("[POOL] %d blok offline menunggu dikirim ke Pi\n", st.qn);
+  while (!jobCancel && !stop) {
+    String base = updBase();
+    bool net = staUp && WiFi.status() == WL_CONNECTED;
+    bool got = false;
+    if (net && base.length()) {
+      if (st.qn > 0) poolQFlush(base);
+      got = poolGetWork(base, w);
+    }
+    if (got) {
+      // ---- Pi aktif: ikut rantai bersama ----
+      if (mode != 1) {
+        Log.printf("[POOL] Pi aktif di %s: ikut rantai bersama, blok #%u, target %d nol\n", base.c_str(), (unsigned)w.height, w.zeros);
+        mode = 1;
+      } else if (w.height != st.height) {
+        Log.printf("[POOL] Pindah ke blok #%u\n", (unsigned)w.height);
+      }
+      st.online = true;
+      st.height = w.height;
+      st.zeros = w.zeros;
+      memcpy(st.prev, w.hdr + 4, 32);
+      st.wBestZ = -1;
+      memset(st.wBest, 0xff, 32);
+      uint32_t nonce = 0, done = 0;
+      int64_t ts = esp_timer_get_time();
+      int r = poolScan(w.hdr, w.start, w.count, w.zeros, 0, sh, nonce, done, h);
+      uint32_t ms = (esp_timer_get_time() - ts) / 1000;
+      if (r == 1) {
+        char hex[65];
+        hashHex(h, hex);
+        Log.printf("[POOL] Nonce %s menghasilkan %d nol, dikirim ke Pi\n[POOL]   %s\n", grp(nonce).c_str(), leadingZeros(h), hex);
+      }
+      String resp = poolSubmit(base, w, done, ms ? ms : 1, r == 1, nonce);
+      if (r == 1) {
+        String s2 = kvGet(resp, "status");
+        if (s2 == "blok") {
+          st.accepted++;
+          String hgt = kvGet(resp, "height"), bh = kvGet(resp, "hash");
+          Log.printf("[POOL] *** BLOK #%s DITERIMA PI *** masuk rantai atas nama %s (ID %s)\n", hgt.c_str(), hostName().c_str(), myId.c_str());
+          // Catat di Riwayat tugas: identitas penemu juga tersimpan di dalam blok (catatan hadiah) di Pi
+          histAdd("Mining bersama (Pi)", "",
+                  "\U0001F3C6 Blok #" + hgt + " ditemukan oleh unit ini\nPenemu: " + hostName() + " (ID " + myId + ")\nHotspot: " +
+                      cfg.apSsid + "\nFirmware: " + FW_VERSION + "\nNonce: " + fmtNum(nonce) + "\nHash: " + bh);
+          if (st.accepted <= 8) {
+            if (won.length()) won += ", ";
+            won += "#" + hgt;
+          }
+        } else if (s2 == "basi") {
+          st.stale++;
+          Log.printf("[POOL] Blok basi: %s\n", kvGet(resp, "msg").c_str());
+        } else if (!resp.length()) {
+          Log.printf("[POOL] Pi tidak menjawab saat blok dikirim, blok ini hilang\n");
+        } else {
+          Log.printf("[POOL] Pi menolak: %s\n", kvGet(resp, "msg").c_str());
+        }
+      }
+      if (r == -1) stop = true;
+      poolProgress(true);
+      continue;
+    }
+    // ---- Pi tidak aktif: menambang sendiri, blok disimpan di unit ----
+    if (mode != 0) {
+      Log.printf("[POOL] Pi tidak aktif (%s): mode sendiri. Blok yang ditemukan disimpan di unit (maks %d) dan dikirim saat Pi aktif lagi\n",
+                 !net ? "WiFi sumber putus" : base.length() ? base.c_str() : "alamat belum ditemukan", POOLQ_MAX);
+      mode = 0;
+    }
+    st.online = false;
+    if (net && !cfg.updUrl.length() && millis() - lastDisc > 60000) {  // cari ulang Pi (IP bisa berubah)
+      lastDisc = millis();
+      if (discoverUpdateServer()) continue;
+    }
+    if (!offActive) {
+      time_t now = time(nullptr);
+      uint32_t ep = now > 1700000000 ? (uint32_t)now : millis() / 1000;
+      snprintf(offData, sizeof(offData), "Blok offline dari %s (%s) %lu", hostName().c_str(), myId.c_str(), (unsigned long)ep);
+      uint8_t merkle[32];
+      sha256d((const uint8_t *)offData, strlen(offData), merkle, sh);
+      put32(offHdr, 0x20000000);
+      memcpy(offHdr + 4, st.prev, 32);  // ujung rantai terakhir yang diketahui
+      memcpy(offHdr + 36, merkle, 32);
+      put32(offHdr + 68, ep);
+      put32(offHdr + 72, 0x1d00ffff);
+      offNonce = 0;
+      offActive = true;
+      Log.printf("[POOL] Blok offline baru, target %d nol\n", st.zeros);
+    }
+    uint32_t nonce = 0, done = 0;
+    int r = poolScan(offHdr, offNonce, 0xffffffffu - offNonce, st.zeros, esp_timer_get_time() + 30000000, sh, nonce, done, h);
+    offNonce += done;
+    if (r == 1) {
+      st.offFound++;
+      char hex[65];
+      hashHex(h, hex);
+      time_t now = time(nullptr);
+      poolQAdd("hdr=" + toHex(offHdr, 80) + "\nzeros=" + String(st.zeros) + "\nt=" +
+               String((uint32_t)(now > 1700000000 ? now : 0)) + "\ndata=" + offData);
+      st.qn = poolQCount();
+      Log.printf("[POOL] *** BLOK OFFLINE DITEMUKAN *** %d nol, disimpan di unit (%d antre)\n[POOL]   %s\n", leadingZeros(h), st.qn, hex);
+      offActive = false;
+    } else if (r == 0) offActive = false;
+    if (r == -1) stop = true;
+    poolProgress(true);
+  }
+  double sec = (esp_timer_get_time() - st.t0) / 1e6;
+  if (sec < 0.001) sec = 0.001;
+  String spd = String(st.tries / sec / 1000, 1);
+  spd.replace(".", ",");
+  char hex[65];
+  hashHex(st.best, hex);
+  jobPct = 100;
+  String m = String("⏹ Mining bersama selesai (") + (jobCancel ? "dihentikan" : "waktu habis") + ")\n";
+  m += "Waktu: " + fmtDur(sec) + "\n";
+  m += "Total percobaan: " + fmtNum(st.tries) + "\n";
+  m += "Kecepatan rata-rata: " + spd + " kH/s\n";
+  m += "Blok diterima Pi: " + String(st.accepted) + " (basi " + String(st.stale) + ")\n";
+  if (won.length()) m += "\U0001F3C6 Ditemukan unit ini: " + won + (st.accepted > 8 ? ", ..." : "") + "\n";
+  m += "Blok offline: " + String(st.offFound) + " ditemukan, " + String(st.offSent) + " terkirim, " + String(st.qn) + " antre\n";
+  m += "Hash terbaik: " + String(hex) + " (" + String(st.bestZ < 0 ? 0 : st.bestZ) + " nol)";
+  jobSetMsg("%s", m.c_str());
+  Log.printf("[POOL] Hasil:\n%s\n", m.c_str());
+  ps = nullptr;
+}
+
 const JobDef JOBS[] = {
     {"mining", "Simulasi mining (edukasi)",
      "Meniru proof-of-work Bitcoin: header 80 byte di-hash SHA-256 dua kali, nonce dinaikkan sampai hash diawali "
@@ -2384,6 +2781,13 @@ const JobDef JOBS[] = {
      "per blok pada ~10 kH/s: 5 nol 2 menit, 6 nol 28 menit, 7 nol 7,5 jam, 8 nol 5 hari, 9 nol 2,5 bulan, 10 nol 3,5 tahun, "
      "15 nol jutaan tahun. Prosesnya tampil di Log realtime.",
      "5", jobMining},
+    {"pool", "Mining bersama (Pi)",
+     "Semua unit menambang rantai blok yang sama, dikoordinasi server di Pi: Pi membagi rentang nonce, unit pertama yang "
+     "menemukan hash dengan cukup nol menutup blok itu dan semua unit pindah ke blok berikutnya (kiriman telat = basi). "
+     "Blok berisi data nyata (hasil tugas yang dikirim ke Pi, catatan) dan disimpan permanen di Pi. Kalau Pi mati, unit "
+     "menambang sendiri dan menyimpan blok yang ditemukan (maks 5, tahan restart), lalu mengirimnya saat Pi aktif lagi. "
+     "Target nol diatur di halaman Pool di Pi. Parameter: kosong (sampai dihentikan) atau batas detik, mis. 600.",
+     "", jobPool},
     {"latency", "Latensi internet",
      "Mengukur waktu sambung ke 1.1.1.1 beberapa kali lewat WiFi sumber. Parameter: jumlah percobaan (1-20).", "5",
      jobLatency},

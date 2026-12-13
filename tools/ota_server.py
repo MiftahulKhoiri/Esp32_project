@@ -13,6 +13,11 @@
     GET  /results       halaman tabel semua hasil (terbaru di atas), untuk membandingkan unit
     GET  /results.csv   unduh semua hasil (CSV)
   Disimpan di ~/esp32-results/results.csv (di luar folder firmware).
+- Mining bersama + blockchain mini (lihat tools/pool_chain.py):
+    GET /pool/work, POST /pool/submit, POST /pool/offline   dipakai tugas "Mining bersama (Pi)" di ESP32
+    GET /pool, GET /chain[?uji=N], POST /pool/config, POST /chain/add   halaman untuk dilihat di browser
+    GET /chain.json, /chain.csv, /pool/units.csv            unduh hasil mining
+  Disimpan di ~/esp32-chain/. Hasil tugas yang dikirim ke /results juga ikut dicatat di blok berikutnya.
 
 Jalankan sebagai layanan user:  systemctl --user enable --now esp32-ota.service
 """
@@ -26,6 +31,10 @@ import os
 import socketserver
 import sys
 import threading
+from urllib.parse import parse_qs
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pool_chain  # noqa: E402
 
 ROOT = os.path.expanduser(os.environ.get("ESP32_OTA_DIR", "~/esp32-ota"))
 PORT = int(os.environ.get("ESP32_OTA_PORT", "8070"))
@@ -35,6 +44,7 @@ HEADER = ["diterima", "ip", "unit", "id", "firmware", "waktu", "tugas", "paramet
 MAX_BODY = 32 * 1024
 MAX_ROWS_PER_POST = 50
 results_lock = threading.Lock()
+POOL = pool_chain.Pool()
 
 
 def read_results():
@@ -56,6 +66,9 @@ def append_results(ip, rows):
                 w.writerow(HEADER)
             for r in rows:
                 w.writerow([now, ip] + [str(x)[:300] for x in r[:7]])
+    for r in rows:  # ikut dicatat di blok berikutnya
+        POOL.add_pending({"jenis": "hasil tugas", "unit": str(r[0])[:40], "tugas": str(r[4])[:48],
+                          "waktu": str(r[3])[:32], "hasil": str(r[6])[:200]})
 
 
 PAGE = """<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
@@ -91,8 +104,54 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _kv(self, body):
+        kv = {}
+        for line in body.splitlines():
+            k, sep, v = line.partition("=")
+            if sep:
+                kv[k.strip()] = v.strip()
+        return kv
+
+    def _body(self):
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = 0
+        if n <= 0 or n > MAX_BODY:
+            return None
+        return self.rfile.read(n).decode("utf-8", "replace")
+
     def do_GET(self):
         path, _, query = self.path.partition("?")
+        q = parse_qs(query)
+        txt = "text/plain; charset=utf-8"
+        if path == "/pool/work":
+            try:
+                hs = float(q.get("hs", ["0"])[0])
+            except ValueError:
+                hs = 0
+            uid = q.get("id", [""])[0][:32]
+            if not uid:
+                return self._send(400, "id kosong", txt)
+            return self._send(200, POOL.work(uid, q.get("name", [uid])[0][:40], hs, self.client_address[0],
+                                             q.get("ssid", [""])[0][:32], q.get("fw", [""])[0][:40]), txt)
+        if path == "/pool":
+            return self._send(200, POOL.pool_page(), "text/html; charset=utf-8")
+        if path == "/chain":
+            try:
+                uji = int(q["uji"][0]) if "uji" in q else None
+            except ValueError:
+                uji = None
+            return self._send(200, POOL.chain_page(uji, q.get("apa", ["data"])[0]), "text/html; charset=utf-8")
+        if path == "/chain.json":
+            return self._send(200, POOL.chain_json(), "application/json; charset=utf-8",
+                              {"Content-Disposition": "attachment; filename=blockchain-esp32.json"})
+        if path == "/chain.csv":
+            return self._send(200, POOL.chain_csv(), "text/csv; charset=utf-8",
+                              {"Content-Disposition": "attachment; filename=blockchain-esp32.csv"})
+        if path == "/pool/units.csv":
+            return self._send(200, POOL.units_csv(), "text/csv; charset=utf-8",
+                              {"Content-Disposition": "attachment; filename=mining-unit-esp32.csv"})
         if path == "/results.csv":
             buf = io.StringIO()
             w = csv.writer(buf)
@@ -101,7 +160,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._send(200, "﻿" + buf.getvalue(), "text/csv; charset=utf-8",
                               {"Content-Disposition": "attachment; filename=hasil-tugas-esp32.csv"})
         if path == "/results":
-            from urllib.parse import parse_qs
             want = parse_qs(query).get("tugas", [""])[0]
             rows = read_results()
             jobs = sorted({r[6] for r in rows if len(r) > 6})
@@ -121,7 +179,35 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
-        if self.path.partition("?")[0] != "/results":
+        path = self.path.partition("?")[0]
+        txt = "text/plain; charset=utf-8"
+        if path in ("/pool/submit", "/pool/offline", "/pool/config", "/chain/add"):
+            body = self._body()
+            if body is None:
+                return self._send(413, "Ukuran data tidak valid", txt)
+            ip = self.client_address[0]
+            if path == "/pool/submit":
+                try:
+                    return self._send(200, POOL.submit(self._kv(body), ip), txt)
+                except ValueError:
+                    return self._send(400, "status=tolak\nmsg=angka tidak valid\n", txt)
+            if path == "/pool/offline":
+                try:
+                    return self._send(200, POOL.offline(self._kv(body), ip), txt)
+                except ValueError:
+                    return self._send(400, "status=tolak\nmsg=angka tidak valid\n", txt)
+            form = {k: v[0] for k, v in parse_qs(body).items()}
+            if path == "/pool/config":
+                try:
+                    POOL.set_zeros(int(form.get("zeros", "0")))
+                except ValueError:
+                    pass
+                return self._send(303, "", txt, {"Location": "/pool"})
+            note = form.get("catatan", "").strip()[:200]
+            if note:
+                POOL.add_pending({"jenis": "catatan", "isi": note, "dari": ip})
+            return self._send(303, "", txt, {"Location": "/chain"})
+        if path != "/results":
             return self.send_error(404)
         try:
             n = int(self.headers.get("Content-Length", "0"))

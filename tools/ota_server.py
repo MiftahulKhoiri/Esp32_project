@@ -47,7 +47,7 @@ def read_results():
 
 def append_results(ip, rows):
     os.makedirs(os.path.dirname(RESULTS), exist_ok=True)
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.datetime.now().strftime("%Y-%m-%d %I:%M:%S %p")
     with results_lock:
         new = not os.path.exists(RESULTS)
         with open(RESULTS, "a", newline="", encoding="utf-8") as f:

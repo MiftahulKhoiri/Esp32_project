@@ -81,7 +81,7 @@ class LogTee : public Print {
     if (t > 1700000000) {
       struct tm tm;
       localtime_r(&t, &tm);
-      strftime(p, len, "[%H:%M:%S] ", &tm);
+      strftime(p, len, "[%I:%M:%S %p] ", &tm);
     } else {
       unsigned long ms = millis();
       snprintf(p, len, "[+%lu.%lus] ", ms / 1000, (ms / 100) % 10);
@@ -1124,13 +1124,29 @@ void updateLed() {
   "details.sub{border-top:1px solid #334155;padding:8px 0}details.sub>summary{font-size:.95em;color:#cbd5e1}" \
   "canvas{display:block;width:100%;height:110px;background:#0f172a;border-radius:6px;margin-top:8px}" \
   "pre{background:#020617;color:#a7f3d0;font-size:.75em;height:280px;overflow:auto;padding:8px;border-radius:6px;" \
-  "white-space:pre-wrap;word-break:break-all;margin:8px 0 0}"
+  "white-space:pre-wrap;word-break:break-all;margin:8px 0 0}" \
+  "body{padding-bottom:72px}details.card{scroll-margin-top:64px}" \
+  ".hd{display:flex;justify-content:space-between;align-items:center;gap:8px}.thm{margin:0;padding:6px 10px;background:#334155}" \
+  "#sumbar{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:6px;padding:8px 0;background:#0f172a}" \
+  "#sumbar span{background:#1e293b;border-radius:14px;padding:4px 10px;font-size:.85em;white-space:nowrap}" \
+  ".dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle}" \
+  ".g{background:#22c55e}.y{background:#eab308}.r{background:#ef4444}" \
+  "nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#0b1222;border-top:1px solid #334155;padding:6px 0 8px;z-index:9}" \
+  "nav a{flex:1;color:#cbd5e1;text-decoration:none;font-size:.7em;text-align:center}nav a b{display:block;font-size:1.6em;font-weight:normal}" \
+  "#toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);background:#16a34a;color:#fff;padding:10px 16px;" \
+  "border-radius:8px;opacity:0;transition:opacity .3s;z-index:10;pointer-events:none;max-width:90%;text-align:center}" \
+  "#toast.on{opacity:1}#toast.err{background:#b91c1c}" \
+  "body.lt{background:#f1f5f9;color:#0f172a}.lt #sumbar{background:#f1f5f9}.lt .card,.lt #sumbar span{background:#fff;box-shadow:0 1px 3px #0002}" \
+  ".lt input,.lt select{background:#f8fafc;color:#0f172a;border-color:#cbd5e1}.lt td:first-child,.lt label,.lt small,.lt h3{color:#475569}" \
+  ".lt details.sub,.lt .net{border-color:#e2e8f0}.lt nav{background:#fff;border-color:#e2e8f0}.lt nav a{color:#334155}" \
+  ".lt .ok{color:#15803d}.lt .bad{color:#b91c1c}.lt .warn{color:#a16207}.lt .thm{background:#e2e8f0}"
 
 const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>ESP32 Repeater</title><style>%STYLE%</style></head><body><main>
-<h1>ESP32 WiFi Repeater <small>v%FW%</small></h1><div id="clk" style="font-size:1.05em;margin-bottom:4px">&#128339; ...</div><small>Build %BUILD%</small>
-<small>Ketuk judul bagian untuk membuka atau menutupnya.</small>
-<details class="card" id="d_st" style="margin-top:12px"><summary>🩺 Status</summary><table id="st"><tr><td>Memuat...</td></tr></table></details>
+<div class="hd"><h1>ESP32 WiFi Repeater <small>v%FW%</small></h1><button type="button" class="thm" id="thb" onclick="theme()" title="Ganti tema">&#9728;&#65039;</button></div>
+<div id="clk" style="font-size:.95em">&#128197; ...</div><small>Build %BUILD%</small>
+<div id="sumbar"><span id="sb_i">&#127760; ...</span><span id="sb_s">&#128246; ...</span><span id="sb_c">&#128101; ...</span><span id="sb_t">&#128339; --:--</span></div>
+<details class="card" id="d_st"><summary>🩺 Status</summary><table id="st"><tr><td>Memuat...</td></tr></table></details>
 <details class="card" id="d_cl"><summary>📱 Klien hotspot</summary><table id="cl" class="cl"><tr><td>Memuat...</td></tr></table></details>
 <details class="card" id="d_lv"><summary>📈 Grafik realtime</summary>
 <small>Diperbarui tiap detik selama bagian ini terbuka, menampilkan 2 menit terakhir. Lalu lintas = data lewat WiFi sumber
@@ -1141,7 +1157,7 @@ const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta ch
 <small>Pesan yang sama dengan Serial monitor (USB), tanpa kabel. ESP32 menyimpan sekitar 4 KB pesan terakhir.</small>
 <pre id="lg"></pre>
 <label><input type="checkbox" id="las" checked>Gulir otomatis ke pesan terbaru</label>
-<button type="button" class="sec" onclick="$('lg').textContent=''">Bersihkan tampilan</button></details>
+<button type="button" class="sec" onclick="$('lg').textContent='';toast('Tampilan log dibersihkan')">Bersihkan tampilan</button></details>
 <details class="card" id="d_tk"><summary>🧮 Tugas</summary>
 <small>Jalankan program kecil di ESP32 dan lihat progres serta hasilnya langsung. Satu tugas pada satu waktu;
 hotspot tetap berjalan selama tugas dikerjakan.</small>
@@ -1158,53 +1174,56 @@ hotspot tetap berjalan selama tugas dikerjakan.</small>
 <button type="button" class="sec" onclick="tkCsv()">&#128190; Unduh CSV</button>
 <button type="button" class="dng" onclick="if(confirm('Hapus semua riwayat hasil tugas?'))tkPost('clear=1')">&#128465; Hapus riwayat</button>
 <div id="tks" style="margin-top:8px"></div></details>
-<details class="card" id="d_set"><summary>⚙️ Pengaturan</summary><form method="post" action="/save"><input type="hidden" name="csrf" value="%CSRF%">
-<details class="sub"><summary>📶 WiFi sumber (yang diperkuat)</summary>
+<form id="fset" method="post" action="/save"><input type="hidden" name="csrf" value="%CSRF%"></form>
+<details class="card" id="d_wifi"><summary>📶 WiFi sumber</summary>
 <small>Dicoba berurutan. Kalau sumber 1 hilang, pindah ke sumber 2, lalu 3. Kembali ke sumber 1 otomatis kalau muncul lagi.
 Kosongkan SSID untuk menghapus sumber.</small>
 <h3>Sumber 1 (utama)</h3>
-<label>SSID</label><input name="s1" id="s1" value="%S1%" maxlength="32" autocomplete="off" onfocus="tg(this)">
+<label>SSID</label><input form="fset" name="s1" id="s1" value="%S1%" maxlength="32" autocomplete="off" onfocus="tg(this)">
 <label>Password <small>(kosongkan = tetap, kalau SSID tidak diganti)</small></label>
-<input name="p1" type="password" maxlength="64" autocomplete="new-password">
+<input form="fset" name="p1" type="password" maxlength="64" autocomplete="new-password">
 <h3>Sumber 2 (cadangan)</h3>
-<label>SSID</label><input name="s2" id="s2" value="%S2%" maxlength="32" autocomplete="off" onfocus="tg(this)">
-<label>Password</label><input name="p2" type="password" maxlength="64" autocomplete="new-password">
+<label>SSID</label><input form="fset" name="s2" id="s2" value="%S2%" maxlength="32" autocomplete="off" onfocus="tg(this)">
+<label>Password</label><input form="fset" name="p2" type="password" maxlength="64" autocomplete="new-password">
 <h3>Sumber 3 (cadangan)</h3>
-<label>SSID</label><input name="s3" id="s3" value="%S3%" maxlength="32" autocomplete="off" onfocus="tg(this)">
-<label>Password</label><input name="p3" type="password" maxlength="64" autocomplete="new-password">
+<label>SSID</label><input form="fset" name="s3" id="s3" value="%S3%" maxlength="32" autocomplete="off" onfocus="tg(this)">
+<label>Password</label><input form="fset" name="p3" type="password" maxlength="64" autocomplete="new-password">
 <button type="button" class="sec" id="sb" onclick="scan()">Pindai jaringan</button>
 <div><small>Klik nama jaringan untuk mengisi kolom SSID yang terakhir dipilih (bergaris biru).</small></div><div id="sl"></div>
-</details><details class="sub"><summary>📡 Hotspot repeater</summary>
-<label>Nama hotspot</label><input name="ap_ssid" value="%AP_SSID%" maxlength="32" required>
+<button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
+<details class="card" id="d_hs"><summary>📡 Hotspot</summary>
+<label>Nama hotspot</label><input form="fset" name="ap_ssid" value="%AP_SSID%" maxlength="32" required>
 <label>Password hotspot <small>(min. 8 karakter, kosongkan = tetap)</small></label>
-<input name="ap_pass" type="password" maxlength="63" autocomplete="new-password">
+<input form="fset" name="ap_pass" type="password" maxlength="63" autocomplete="new-password">
 <label>IP hotspot / gateway <small>(mis. 192.168.100.100, subnet /24)</small></label>
-<input name="ap_ip" value="%AP_IP%" maxlength="15" inputmode="decimal" required>
+<input form="fset" name="ap_ip" value="%AP_IP%" maxlength="15" inputmode="decimal" required>
 <label>Maksimal klien <small>(1-10)</small></label>
-<input name="max_cli" type="number" min="1" max="10" value="%MAX_CLI%" required>
+<input form="fset" name="max_cli" type="number" min="1" max="10" value="%MAX_CLI%" required>
 <label>Nama unit <small>(hostname &amp; mDNS, mis. repeater1 -&gt; http://repeater1.local; huruf kecil, angka, minus; kosong = %DEF_NAME%)</small></label>
-<input name="unit_name" value="%UNIT_NAME%" maxlength="32" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" autocomplete="off">
+<input form="fset" name="unit_name" value="%UNIT_NAME%" maxlength="32" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" autocomplete="off">
 <label>Daya pancar (TX power)</label>
-<select name="tx_pow" id="tx_pow">%TX_OPTS%</select>
-</details><details class="sub"><summary>🛡️ Watchdog internet</summary>
+<select form="fset" name="tx_pow" id="tx_pow">%TX_OPTS%</select>
+<button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
+<details class="card" id="d_wd"><summary>🛡️ Watchdog internet</summary>
 <small>Internet dicek dengan menyambung ke 1.1.1.1 / 8.8.8.8. Kalau putus, pemulihan bertahap. Isi 0 untuk mematikan satu tahap.
 Jeda restart berlipat (x2, x4, x8) kalau internet tetap putus, supaya unit tidak restart terus saat sumber utama memang mati.</small>
-<label>Interval cek (detik, 0 = watchdog mati)</label><input name="wd_int" type="number" min="0" max="3600" value="%WD_INT%" required>
-<label>Sambung ulang sumber setelah putus (menit)</label><input name="wd_rc" type="number" min="0" max="1440" value="%WD_RC%" required>
-<label>Pindah ke sumber cadangan setelah (menit)</label><input name="wd_sw" type="number" min="0" max="1440" value="%WD_SW%" required>
-<label>Restart setelah (menit)</label><input name="wd_rs" type="number" min="0" max="1440" value="%WD_RS%" required>
-</details><details class="sub"><summary>🖥️ Server update</summary>
+<label>Interval cek (detik, 0 = watchdog mati)</label><input form="fset" name="wd_int" type="number" min="0" max="3600" value="%WD_INT%" required>
+<label>Sambung ulang sumber setelah putus (menit)</label><input form="fset" name="wd_rc" type="number" min="0" max="1440" value="%WD_RC%" required>
+<label>Pindah ke sumber cadangan setelah (menit)</label><input form="fset" name="wd_sw" type="number" min="0" max="1440" value="%WD_SW%" required>
+<label>Restart setelah (menit)</label><input form="fset" name="wd_rs" type="number" min="0" max="1440" value="%WD_RS%" required>
+<button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
+<details class="card" id="d_us"><summary>🖥️ Server update</summary>
 <label>URL server update manual <small>(kosongkan = cari otomatis lewat mDNS / unit di atas; isi mis. http://192.168.43.10:8070 kalau pencarian gagal)</small></label>
-<input name="upd_url" value="%UPD_URL%" maxlength="100" autocomplete="off" inputmode="url">
+<input form="fset" name="upd_url" value="%UPD_URL%" maxlength="100" autocomplete="off" inputmode="url">
 <label>Cek &amp; pasang otomatis tiap (jam, 0 = hanya manual)</label>
-<input name="upd_auto" type="number" min="0" max="720" value="%UPD_AUTO%" required>
-</details><details class="sub"><summary>🔐 Panel admin</summary>
+<input form="fset" name="upd_auto" type="number" min="0" max="720" value="%UPD_AUTO%" required>
+<button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
+<details class="card" id="d_sec"><summary>🔐 Keamanan</summary>
 <label>Password admin baru <small>(user: admin, min. 8 karakter, kosongkan = tetap)</small></label>
-<input name="admin_pass" type="password" maxlength="63" autocomplete="new-password">
-<label><input type="checkbox" name="ap_only" value="1" %AP_ONLY%>Panel hanya bisa dibuka dari sisi hotspot
+<input form="fset" name="admin_pass" type="password" maxlength="63" autocomplete="new-password">
+<label><input form="fset" type="checkbox" name="ap_only" value="1" %AP_ONLY%>Panel hanya bisa dibuka dari sisi hotspot
 <small>(dari jaringan sumber ditolak; unit di belakang rantai tetap bisa diatur lewat hotspot unit berikutnya)</small></label>
-</details>
-<button type="submit">Simpan &amp; restart</button></form></details>
+<button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
 <details class="card" id="d_up"><summary>🔄 Update dari server (Pi)</summary>
 <small>ESP32 mengunduh firmware dari server update di Pi. Alamat Pi dicari otomatis (mDNS di jaringan "Ap",
 lalu diteruskan ke unit-unit di belakang rantai). Bekerja juga untuk unit di belakang NAT.
@@ -1212,16 +1231,16 @@ Versi yang pernah gagal (rollback) tidak dipasang ulang otomatis.</small>
 <table style="margin-top:8px"><tr><td>Server</td><td id="uu">-</td></tr><tr><td>Hasil terakhir</td><td id="ur">-</td></tr></table>
 <button type="button" class="sec" onclick="pull(0)">Cek update</button>
 <button type="button" onclick="pull(1)">Pasang dari server</button></details>
-<details class="card"><summary>📤 Unggah firmware manual</summary>
+<details class="card" id="d_fw"><summary>📤 Unggah firmware manual</summary>
 <small>Pilih file <b>firmware.bin</b> (bukan firmware.factory.bin) dari folder .pio/build/&lt;env&gt;/. Pengaturan tidak hilang.
 Kalau firmware baru tidak sehat dalam 3 kali boot, unit otomatis kembali ke firmware lama.</small>
 <input type="file" id="fw" accept=".bin" style="margin-top:10px">
 <button type="button" id="ub" onclick="upd()">Unggah &amp; pasang</button>
 <progress id="pg" max="100" value="0" hidden></progress><div id="um"></div></details>
-<details class="card"><summary>🔌 Perangkat</summary>
+<details class="card" id="d_dev"><summary>🔌 Perangkat</summary>
 <form method="post" action="/reboot" style="display:inline"><input type="hidden" name="csrf" value="%CSRF%"><button class="sec">Restart</button></form>
 <form method="post" action="/reset" style="display:inline" onsubmit="return confirm('Hapus semua pengaturan dan kembali ke bawaan?')"><input type="hidden" name="csrf" value="%CSRF%"><button class="dng">Reset pabrik</button></form>
-</details></main><script>
+</details></main><nav><a href="#d_st" onclick="go('d_st');return false"><b>🩺</b>Status</a><a href="#d_lv" onclick="go('d_lv');return false"><b>📈</b>Grafik</a><a href="#d_log" onclick="go('d_log');return false"><b>📜</b>Log</a><a href="#d_tk" onclick="go('d_tk');return false"><b>🧮</b>Tugas</a><a href="#d_wifi" onclick="go('d_wifi');return false"><b>⚙️</b>Atur</a><a href="#d_up" onclick="go('d_up');return false"><b>🔄</b>Update</a></nav><div id="toast"></div><script>
 const CSRF='%CSRF%';const $=id=>document.getElementById(id);
 function e(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function bars(r){return r>-55?'sangat kuat':r>-67?'kuat':r>-78?'sedang':'lemah'}
@@ -1229,7 +1248,7 @@ function fmt(s){const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.fl
 let tgt=$('s1');function tg(el){tgt.classList.remove('tg');tgt=el;el.classList.add('tg')}tg(tgt);
 async function st(){try{const j=await(await fetch('/status')).json();
 const r=[['WiFi sumber',j.sta?'<span class=ok>Terhubung</span> ke '+e(j.sta_ssid)+' (sumber '+j.src+')':'<span class=bad>Belum terhubung</span>'+(j.sta_ssid?' (mencoba '+e(j.sta_ssid)+')':' (belum diatur)')]];
-if(j.sta)r.push(['Sinyal',j.rssi+' dBm ('+bars(j.rssi)+')'],['IP di jaringan sumber',j.sta_ip],['Gateway / DNS',j.gw+' / '+j.dns],['Kanal',j.ch]);
+if(j.sta)r.push(['Sinyal','<i class="dot '+sigC(j.rssi)+'"></i>'+j.rssi+' dBm ('+bars(j.rssi)+')'],['IP di jaringan sumber',j.sta_ip],['Gateway / DNS',j.gw+' / '+j.dns],['Kanal',j.ch]);
 if(j.chain)r.push(['Rantai di atas',e(j.chain)]);
 r.push(['Hotspot',e(j.ap_ssid)+' ('+j.ap_ip+')'],['Klien terhubung',j.clients+' / '+j.max_cli],['NAT',j.napt&&j.sta?'<span class=ok>Jalan</span>':'<span class=bad>Belum jalan</span>']);
 r.push(['Internet',j.wd_int==0?'<small>watchdog mati</small>':j.inet?'<span class=ok>Tersambung</span>'+(j.inet_chk>=0?' <small>(cek '+j.inet_chk+' dtk lalu)</small>':''):'<span class=bad>Putus</span>'+(j.inet_ok>=0?' <small>(terakhir jalan '+fmt(j.inet_ok)+' lalu)</small>':' <small>(belum pernah jalan sejak boot)</small>')]);
@@ -1254,20 +1273,38 @@ if(!confirm('Pasang firmware '+f.name+' ('+Math.round(f.size/1024)+' KB)?'))retu
 const fd=new FormData();fd.append('firmware',f,f.name);const x=new XMLHttpRequest();
 $('ub').disabled=true;$('pg').hidden=false;$('um').textContent='Mengunggah...';
 x.upload.onprogress=v=>{if(v.lengthComputable)$('pg').value=v.loaded*100/v.total};
-x.onload=()=>{if(x.status==200){$('um').innerHTML='<span class=ok>Berhasil.</span> ESP32 restart, halaman dimuat ulang dalam 20 detik.';setTimeout(()=>location.reload(),20000)}
+x.onload=()=>{if(x.status==200){toast('Firmware terpasang \u2713 Unit restart');$('um').innerHTML='<span class=ok>Berhasil.</span> ESP32 restart, halaman dimuat ulang dalam 20 detik.';setTimeout(()=>location.reload(),20000)}
 else{$('um').innerHTML='<span class=bad>Gagal:</span> '+e(x.responseText.replace(/<[^>]*>/g,' '));$('ub').disabled=false}};
 x.onerror=()=>{$('um').innerHTML='<span class=bad>Koneksi terputus saat mengunggah.</span>';$('ub').disabled=false};
 x.open('POST','/update');x.setRequestHeader('X-CSRF-Token',CSRF);x.setRequestHeader('X-FW-Size',f.size);x.send(fd)}
 async function pull(i){if(i&&!confirm('Unduh dan pasang firmware dari server? Unit akan restart.'))return;
 $('ur').textContent='Memulai...';try{const r=await fetch('/pull',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:'install='+i});
-$('ur').textContent=await r.text();setTimeout(st,1500)}catch(x){$('ur').textContent='Gagal menghubungi unit'}}
+const t=await r.text();$('ur').textContent=t;r.ok?toast(t):toast(t,1);setTimeout(st,1500)}catch(x){$('ur').textContent='Gagal menghubungi unit';toast('Gagal menghubungi unit',1)}}
 const D=id=>$(id).open;
 // Jam nyata: ambil waktu ESP32 tiap menit, jalan sendiri tiap detik di browser
 let tOff=null;
-async function clk(){try{const j=await(await fetch('/live')).json();tOff=j.now?j.now*1000-Date.now():null}catch(x){}}
-function clkDraw(){$('clk').textContent='\u{1F552} '+(tOff==null?'Jam belum sinkron (menunggu internet)':new Date(Date.now()+tOff).toLocaleString('id-ID',
-{timeZone:'Asia/Makassar',weekday:'long',day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})+' WITA')}
-clk();setInterval(clk,60000);setInterval(clkDraw,1000);
+// Waktu WITA format 12 jam (AM/PM). full: 0 = jam saja, 1 = tanggal pendek + jam, 2 = hari & tanggal lengkap + jam
+function ts12(ms,full){const d=new Date(ms+8*3600e3),p=n=>String(n).padStart(2,'0');let h=d.getUTCHours();const ap=h<12?'AM':'PM';h=h%12||12;
+const t=p(h)+':'+p(d.getUTCMinutes())+':'+p(d.getUTCSeconds())+' '+ap;if(!full)return t;
+return d.toLocaleDateString('id-ID',full==2?{timeZone:'UTC',weekday:'long',day:'numeric',month:'long',year:'numeric'}:{timeZone:'UTC',day:'numeric',month:'short',year:'numeric'})+' '+t}
+const sigC=r=>r>-67?'g':r>-78?'y':'r';
+// Bar ringkasan: selalu tampil, diperbarui tiap 5 detik
+const sbTick=once(async()=>{const j=await(await fetch('/live')).json();tOff=j.now?j.now*1000-Date.now():null;
+$('sb_i').innerHTML='<i class="dot '+(!j.sta?'r':!j.wd?'y':j.inet?'g':'r')+'"></i>'+(!j.sta?'Sumber putus':!j.wd?'Internet tidak dicek':j.inet?'Internet OK':'Internet putus');
+$('sb_s').innerHTML=j.sta?'<i class="dot '+sigC(j.rssi)+'"></i>&#128246; '+j.rssi+' dBm':'<i class="dot r"></i>&#128246; -';
+$('sb_c').textContent='\u{1F465} '+j.cl+'/'+j.mx+' klien'});
+function clkDraw(){const n=tOff==null?null:Date.now()+tOff;
+$('clk').textContent='\u{1F4C5} '+(n==null?'Jam belum sinkron (menunggu internet)':ts12(n,2)+' WITA');
+$('sb_t').textContent='\u{1F552} '+(n==null?'--:--':ts12(n).replace(/:\d\d (?=[AP]M)/,' '))}
+sbTick();setInterval(sbTick,5000);setInterval(clkDraw,1000);
+// Pesan singkat
+let tT;function toast(m,err){const t=$('toast');t.textContent=m;t.className='on'+(err?' err':'');clearTimeout(tT);tT=setTimeout(()=>t.className='',2800)}
+// Tema terang/gelap (diingat di browser)
+function theme(t){if(t===undefined)t=document.body.classList.contains('lt')?'d':'l';document.body.classList.toggle('lt',t=='l');
+$('thb').textContent=t=='l'?'\u{1F319}':'☀️';try{localStorage.setItem('esp_thm',t)}catch(x){}}
+try{theme(localStorage.getItem('esp_thm')||'d')}catch(x){theme('d')}
+// Navigasi bawah
+function go(id){const d=$(id);if(!d)return;d.open=true;setTimeout(()=>d.scrollIntoView({behavior:'smooth',block:'start'}),50)}
 function once(f){let b=0;return async()=>{if(b)return;b=1;try{await f()}catch(x){}b=0}}
 const stTick=()=>{if(D('d_st')||D('d_cl')||D('d_up'))st()};
 setInterval(stTick,5000);
@@ -1305,21 +1342,24 @@ function tkInfo(){const t=TK.find(t=>t.id==$('tk').value);if(!t)return;$('tkd').
 function tkShow(j){if(!TK.length&&j.list){TK=j.list;$('tk').innerHTML=TK.map(t=>'<option value="'+e(t.id)+'">'+e(t.label)+'</option>').join('');tkInfo()}
 $('ts').innerHTML=j.run?'<span class=warn>Berjalan: '+e(j.name)+'</span> <small>'+(j.ms/1000).toFixed(1)+' dtk</small>':j.name?'Selesai: '+e(j.name)+' <small>('+(j.ms/1000).toFixed(1)+' dtk)</small>':'Belum ada tugas';
 $('tp').value=j.pct;$('tr').textContent=j.msg||'-';$('tr').style.whiteSpace='pre-line';$('tb').disabled=j.run;$('tsb').disabled=!j.run;
-TH=j.hist||[];const tt=h=>h.t?new Date(h.t*1000).toLocaleString('id-ID',{timeZone:'Asia/Makassar'}):'-';
+TH=j.hist||[];const tt=h=>h.t?ts12(h.t*1000,1):'-';
 $('th').innerHTML=TH.length?TH.map(h=>'<tr><td>'+tt(h)+'</td><td>'+e(h.name)+' <small>('+e(h.arg)+')</small><br><span style="white-space:pre-line">'+e(h.msg)+'</span></td></tr>').join(''):'<tr><td><small>Belum ada</small></td></tr>';
 $('tks').innerHTML=(j.send?'<small>'+e(j.send)+'</small>':'')+(j.pi?'<br><small>Semua hasil di Pi: <a style="color:#93c5fd" href="'+e(j.pi)+'/results" target="_blank">'+e(j.pi)+'/results</a></small>':'')}
 function tkCsv(){if(!TH.length){alert('Riwayat kosong');return}const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
-const rows=[['waktu','tugas','parameter','hasil']].concat(TH.map(h=>[h.t?new Date(h.t*1000).toLocaleString('id-ID',{timeZone:'Asia/Makassar'}):'-',h.name,h.arg,h.msg]));
+const rows=[['waktu','tugas','parameter','hasil']].concat(TH.map(h=>[h.t?ts12(h.t*1000,1):'-',h.name,h.arg,h.msg]));
 const b=new Blob(['﻿'+rows.map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv'});const a=document.createElement('a');
-a.href=URL.createObjectURL(b);a.download='hasil-tugas-'+location.hostname+'.csv';document.body.appendChild(a);a.click();a.remove()}
+a.href=URL.createObjectURL(b);a.download='hasil-tugas-'+location.hostname+'.csv';document.body.appendChild(a);a.click();a.remove();toast('CSV diunduh \u2713')}
 const tkTick=once(async()=>{if(!D('d_tk'))return;tkShow(await(await fetch('/task')).json())});
 setInterval(tkTick,1000);
 async function tkPost(b){try{const r=await fetch('/task',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:b});
-if(r.status!=200)alert(await r.text())}catch(x){alert('Gagal menghubungi unit')}tkTick()}
+const t=await r.text();r.status==200?toast(t+' \u2713'):toast(t,1)}catch(x){toast('Gagal menghubungi unit',1)}tkTick()}
 function tkRun(){tkPost('id='+encodeURIComponent($('tk').value)+'&arg='+encodeURIComponent($('ta').value))}
 function tkStop(){tkPost('stop=1')}
-document.querySelectorAll('details.card').forEach(d=>d.addEventListener('toggle',()=>{if(!d.open)return;
+function saveOpen(){try{localStorage.setItem('esp_open',JSON.stringify([...document.querySelectorAll('details.card')].filter(d=>d.open).map(d=>d.id)))}catch(x){}}
+$('fset').addEventListener('submit',()=>toast('Menyimpan... unit akan restart'));
+document.querySelectorAll('details.card').forEach(d=>d.addEventListener('toggle',()=>{saveOpen();if(!d.open)return;
 if(d.id=='d_st'||d.id=='d_cl'||d.id=='d_up')st();if(d.id=='d_lv')lvTick();if(d.id=='d_log')lgTick();if(d.id=='d_tk')tkTick()}));
+try{JSON.parse(localStorage.getItem('esp_open')||'[]').forEach(id=>{const d=$(id);if(d)d.open=true})}catch(x){}
 </script></body></html>)HTML";
 
 const char PASS_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
@@ -1801,6 +1841,9 @@ void handleLive() {
   j += ",\"heap\":" + String((unsigned long)ESP.getFreeHeap());
   time_t now = time(nullptr);
   j += ",\"now\":" + String((unsigned long)(now > 1700000000 ? now : 0));
+  j += ",\"inet\":" + String(inetOk ? "true" : "false");
+  j += ",\"wd\":" + String(cfg.wdInt ? "true" : "false");
+  j += ",\"mx\":" + String(cfg.maxCli);
   j += ",\"temp\":" + String(temperatureRead(), 1) + "}";
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", j);
@@ -2284,7 +2327,7 @@ void sendTask(void *) {
         time_t t = h[i].t;
         struct tm tm;
         localtime_r(&t, &tm);
-        strftime(tb, sizeof(tb), "%Y-%m-%d %H:%M:%S", &tm);
+        strftime(tb, sizeof(tb), "%Y-%m-%d %I:%M:%S %p", &tm);
       }
       body += csvQ(hostName()) + "," + csvQ(myId) + "," + csvQ(FW_VERSION) + "," + csvQ(tb) + "," + csvQ(h[i].name) + "," +
               csvQ(h[i].arg) + "," + csvQ(h[i].msg) + "\n";

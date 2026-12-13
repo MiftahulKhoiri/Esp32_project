@@ -154,7 +154,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._send(400, "id kosong", txt)
             return self._send(200, POOL.work(uid, q.get("name", [uid])[0][:40], hs, self.client_address[0],
                                              q.get("ssid", [""])[0][:32], q.get("fw", [""])[0][:40],
-                                             q.get("addr", [""])[0][:44], q.get("own", [""])[0][:44]), txt)
+                                             q.get("addr", [""])[0][:44], q.get("own", [""])[0][:44],
+                                             q.get("sta", [""])[0][:15], q.get("mo", [""])[0][:1]), txt)
         cors = {"Access-Control-Allow-Origin": "*"}
         if path == "/wallet":
             return self._send(200, POOL.wallet_page(), "text/html; charset=utf-8")
@@ -180,7 +181,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 uji = int(q["uji"][0]) if "uji" in q else None
             except ValueError:
                 uji = None
-            return self._send(200, POOL.chain_page(uji, q.get("apa", ["data"])[0]), "text/html; charset=utf-8")
+            try:
+                hal = int(q.get("hal", ["1"])[0])
+            except ValueError:
+                hal = 1
+            return self._send(200, POOL.chain_page(uji, q.get("apa", ["data"])[0], hal), "text/html; charset=utf-8")
         if path == "/chain.json":
             return self._send(200, POOL.chain_json(), "application/json; charset=utf-8",
                               {"Content-Disposition": "attachment; filename=blockchain-esp32.json"})

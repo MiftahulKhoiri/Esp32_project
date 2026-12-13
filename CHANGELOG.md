@@ -7,6 +7,7 @@ Semua versi diuji dulu di satu unit sebelum dipasang ke unit lain.
 
 | Versi | Commit | Perubahan |
 |---|---|---|
+| 2.6.3 | tag `v2.6.3` | Unit melaporkan IP di jaringan sumbernya dan status mode khusus mining. `/pool/node` dan `/dompet` menampilkan tautan panel node yang tersambung langsung ke jaringan Pi (berguna untuk node dengan hotspot mati). Pi: `/chain` per halaman (20 blok), cek rantai disimpan sampai ada blok baru, saldo diperbarui bertahap, peringatan di `/pool` kalau target ≤ 3 nol. |
 | Pi | 14 Des | Halaman `/dompet`: banner status mining (node aktif dari total, kH/s, blok/target, daftar node) dan notifikasi hadiah baru; `/pool/status.json`. Hanya server Pi, firmware tidak berubah. |
 | 2.6.2 | tag `v2.6.2` | Perbaikan panel tampil polos (CSS hilang): halaman dikirim per potongan ~2 KB, bukan satu String besar yang gagal saat heap terfragmentasi. |
 | 2.6.1 | tag `v2.6.1` | **Dompet utama di Pi** (`/dompet`), terpisah dari node: kunci terenkripsi sandi dompet (scrypt + AES-GCM), kunci pemulihan + file cadangan wajib saat dibuat, pulihkan dari kunci/file, pendaftaran akun (akun pertama = pemilik, akun berikutnya butuh kode pendaftaran dari pemilik/log Pi), salah sandi 5x dikunci 5 menit, bisa beberapa akun/dompet. Hadiah mining semua node (juga blok offline) otomatis ke dompet utama kecuali node diatur ke alamat lain. Unduh cadangan semua data Pi (`.tar.gz`). Panel: teks kartu Dompet dan tautan Dompet utama. |

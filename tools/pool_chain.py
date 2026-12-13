@@ -217,7 +217,7 @@ class Pool:
         u["last"] = time.time()
         return u
 
-    def work(self, uid, name, hs, ip, ssid="", fw="", addr="", own=""):
+    def work(self, uid, name, hs, ip, ssid="", fw="", addr="", own="", sta="", mo=""):
         with self.lock:
             unit = self._touch(uid, name, ip)
             if unit.get("kicked"):
@@ -228,6 +228,10 @@ class Pool:
                 unit["addr"] = addr          # penerima hadiah (bisa dompet pemilik)
             if wallet.ADDR_RE.match(own):
                 unit["own"] = own            # dompet unit sendiri
+            if sta and len(sta) <= 15 and all(c.isdigit() or c == "." for c in sta):
+                unit["sta"] = sta            # IP unit di jaringan sumbernya
+            if mo in ("0", "1"):
+                unit["mo"] = mo == "1"       # mode khusus mining (hotspot mati)
             j = self._current_job()
             u = self._unit_part(j, uid, name, unit)
             # Potongan kerja kecil (~5 detik) supaya semua unit cepat pindah ke blok berikutnya
@@ -290,6 +294,14 @@ class Pool:
         if not self.reg_code:
             self.new_reg_code()
 
+    @staticmethod
+    def panel_url(u):
+        """Alamat panel node yang bisa dibuka dari jaringan Pi: hanya kalau node tersambung langsung
+        (IP yang dilihat Pi = IP node di jaringan sumbernya). Node di belakang unit lain terlihat dengan IP unit itu."""
+        if u.get("sta") and u.get("sta") == u.get("ip"):
+            return "http://" + u["sta"]
+        return ""
+
     def live_status(self, addr=""):
         """Ringkasan untuk banner halaman dompet: node yang sedang mining + hadiah terbaru ke alamat."""
         with self.lock:
@@ -299,7 +311,7 @@ class Pool:
             out = {"aktif": len(act), "total": len(nodes), "khs": round(sum(u.get("hs", 0) for u in act) / 1000, 1),
                    "tinggi": len(self.chain) + 1, "target": self.zeros,
                    "node": [{"nama": u.get("alias") or u.get("name", ""), "khs": round(u.get("hs", 0) / 1000, 1),
-                             "lapor": int(now - u.get("last", 0))} for u in sorted(act, key=lambda u: -u.get("hs", 0))],
+                             "lapor": int(now - u.get("last", 0)), "panel": self.panel_url(u), "mo": u.get("mo", False)} for u in sorted(act, key=lambda u: -u.get("hs", 0))],
                    "hadiah": []}
             if addr:
                 led = self.ledger()
@@ -370,7 +382,8 @@ class Pool:
             x["tries_at_block"] = x.get("tries", 0)
         self.tries_since = 0
         self.job = None
-        self._ledger = None
+        if self._ledger is not None:
+            self._ledger.apply_block(blk)   # saldo diperbarui bertahap, tidak memutar ulang seluruh rantai
         print("Pool: blok #%d ditemukan %s, %s" % (blk["height"], name, h), flush=True)
         return "status=blok\nheight=%d\nhash=%s\n" % (blk["height"], h)
 
@@ -569,6 +582,18 @@ Total beredar: %s koin. Saldo dihitung ulang dari rantai blok.</small></p>
             self._save_state()
         print("Pool: node %s -> %s" % (uid, act), flush=True)
 
+    def _panel_html(self, u):
+        esc = html.escape
+        url = self.panel_url(u)
+        mo = " &middot; &#9935;&#65039; hotspot mati (mode khusus mining)" if u.get("mo") else ""
+        if url:
+            return "<a href='%s' target=_blank>%s</a> (tersambung langsung ke jaringan Pi)%s" % (esc(url), esc(url), mo)
+        if u.get("sta"):
+            return ("IP %s di jaringan unit di depannya; Pi melihatnya lewat %s. Buka dari HP yang tersambung ke "
+                    "hotspot unit di depannya.%s" % (esc(u["sta"]), esc(u.get("ip", "")), mo))
+        return "<a href='http://%s' target=_blank>http://%s</a> (alamat yang terlihat Pi; firmware lama)" % (
+            esc(u.get("ip", "")), esc(u.get("ip", "")))
+
     def node_page(self):
         esc = html.escape
         with self.lock:
@@ -581,14 +606,14 @@ Total beredar: %s koin. Saldo dihitung ulang dari rantai blok.</small></p>
                 cards.append(
                     "<div class=blk><div class=bh><b>%s</b><span>%s</span></div>"
                     "<div class=kv><span>Nama di unit</span><code>%s</code><span>ID</span><code>%s</code>"
-                    "<span>Hotspot</span><code>%s</code><span>Firmware</span><code>%s</code><span>IP</span><code>%s</code>"
+                    "<span>Hotspot</span><code>%s</code><span>Firmware</span><code>%s</code><span>Panel</span><code>%s</code>"
                     "<span>Dompet</span><code>%s</code><span>Kunci</span><code>%s</code><span>Terakhir lapor</span><code>%s</code><span>Blok</span><code>%d</code></div>"
                     "<form method=post action=/pool/node><input type=hidden name=id value='%s'>"
                     "<input name=nama value='%s' maxlength=32 placeholder='nama tampilan di pool'> "
                     "<button name=aksi value=nama>Ganti nama</button> "
                     "<button name=aksi value=%s>%s</button>%s%s</form></div>"
                     % (esc(u.get("alias") or u.get("name", "")), st, esc(u.get("name", "")), esc(uid), esc(u.get("ssid", "")),
-                       esc(u.get("fw", "")), esc(u.get("ip", "")), esc(u.get("addr", "")),
+                       esc(u.get("fw", "")), self._panel_html(u), esc(u.get("addr", "")),
                        ("terdaftar " + wallet.addr_of(u["pubkey"])[:14] + "...") if u.get("pubkey") else "belum terdaftar",
                        esc(t12(u.get("last", 0))),
                        u.get("blocks", 0), esc(uid), esc(u.get("alias", "")),
@@ -713,18 +738,21 @@ blok lama tetap memakai nama saat ditemukan. Unit yang dikeluarkan menghentikan 
 <div class=box><b>%s</b><small>perkiraan per blok</small></div>
 <div class=box><b>%s</b><small>percobaan blok ini</small></div>
 </div>
-<p><small>Data menunggu masuk blok: %d. Pekerjaan: %s. Halaman diperbarui tiap 5 detik.</small></p>
+%s<p><small>Data menunggu masuk blok: %d. Pekerjaan: %s. Halaman diperbarui tiap 5 detik.</small></p>
 %s
 <h2>Unit <small><a href=/pool/node>kelola node</a></small></h2><table><tr><th>Unit</th><th>Kecepatan</th><th>Percobaan</th><th>Nol terbaik</th><th>Blok</th><th>Basi / offline</th><th>Lapor</th></tr>%s</table>
 <h2>Blok terbaru</h2><table><tr><th>Tinggi</th><th>Hash</th><th>Penambang</th><th>Data</th><th>Waktu</th></tr>%s</table>
 <form method=post action=/pool/config><p>Target nol: <select name=zeros>%s</select> <button>Simpan</button>
 <small>Setiap tambah 1 nol = 16x lebih lama.</small></p></form>
 <p>Unduh: <a href=/chain.json>rantai (JSON)</a> &middot; <a href=/chain.csv>rantai (CSV)</a> &middot; <a href=/pool/units.csv>statistik unit (CSV)</a> &middot; <a href=/wallet>dompet koin</a></p>""" % (
-            total / 1000, len(active), height, zeros, eta, _grp(since), npend,
+            total / 1000, len(active), height, zeros, eta, _grp(since),
+            ("<div class=warn>&#9888;&#65039; Target %d nol sangat rendah: blok ditemukan hampir tiap detik dan rantai cepat "
+             "membesar (sekitar 1 KB per blok, %s blok sekarang). Bagus untuk mencoba; untuk dipakai lama pakai 5-7 nol.</div>"
+             % (zeros, _grp(height - 1))) if zeros <= 3 else "", npend,
             ("#%s, %d data" % (j["id"], len(j["data"]))) if j else "belum dibuat", self._score_html(), rows, blks, opts)
         return _page("Mining bersama", body, refresh=5)
 
-    def chain_page(self, uji=None, apa="data"):
+    def chain_page(self, uji=None, apa="data", hal=1):
         esc = html.escape
         with self.lock:
             blocks = json.loads(json.dumps(self.chain))
@@ -748,12 +776,30 @@ blok lama tetap memakai nama saat ditemukan. Unit yang dikeluarkan menghentikan 
                     "ulang tanpa menambang. Akibatnya hash blok itu tidak memenuhi target, dan blok sesudahnya menunjuk "
                     "ke hash lama sehingga rantai putus. Pemalsu harus menambang ulang blok itu DAN semua blok sesudahnya. "
                     "<a href=/chain>Kembali ke rantai asli</a></div>" % ({"penemu": "penemu", "transfer": "jumlah transfer"}.get(apa, "data"), uji))
-        res = validate(blocks)
+        if uji is None:
+            # hasil cek rantai asli disimpan sampai ada blok baru (rantai panjang butuh beberapa detik di Pi)
+            with self.lock:
+                if getattr(self, "_valid_cache", (None,))[0] != len(self.chain):
+                    self._valid_cache = (len(self.chain), validate(blocks))
+                res = self._valid_cache[1]
+        else:
+            res = validate(blocks)
         bad = [b["height"] for b, e in res if e]
         status = ("<div class=ok>&#9989; Rantai valid: %d blok, semua hash dan sambungan cocok.</div>" % len(res)
-                  if not bad else "<div class=bad>&#10060; Rantai rusak di blok #%s</div>" % ", #".join(map(str, bad)))
+                  if not bad else "<div class=bad>&#10060; Rantai rusak di blok #%s%s</div>" % (
+                      ", #".join(map(str, bad[:20])), " (dan %d lainnya)" % (len(bad) - 20) if len(bad) > 20 else ""))
+        PER = 20
+        pages = max(1, (len(res) + PER - 1) // PER)
+        if uji is not None and 1 <= uji <= len(res) and hal == 1:
+            hal = (len(res) - uji) // PER + 1      # langsung ke halaman blok yang diuji
+        hal = min(max(1, hal), pages)
+        shown = list(reversed(res))[(hal - 1) * PER:hal * PER]
+        q = ("&uji=%d&apa=%s" % (uji, esc(apa))) if uji else ""
+        nav = ("<p class=pg>%s Halaman %d dari %d (%d blok, terbaru di atas) %s</p>" % (
+            "<a href='/chain?hal=%d%s'>&larr; lebih baru</a> &middot;" % (hal - 1, q) if hal > 1 else "", hal, pages, len(res),
+            "&middot; <a href='/chain?hal=%d%s'>lebih lama &rarr;</a>" % (hal + 1, q) if hal < pages else "")) if pages > 1 else ""
         cards = []
-        for b, errs in reversed(res):
+        for b, errs in shown:
             items = "".join("<li>%s</li>" % esc(_item_text(d)) for d in b["data"])
             cards.append(
                 "<div class='blk %s'><div class=bh><b>%s Blok #%d</b><small>%s</small></div>"
@@ -769,19 +815,19 @@ blok lama tetap memakai nama saat ditemukan. Unit yang dikeluarkan menghentikan 
                                            ", fw " + b["firmware"] if b.get("firmware") else "")), items,
                    "".join("<p class=err>%s</p>" % esc(e) for e in errs)))
         pend = "".join("<li>%s</li>" % esc(_item_text(d)) for d in pending[:20]) or "<li>kosong</li>"
-        uji_opts = "".join("<option>%d</option>" % b["height"] for b in self.chain)
+        uji_opts = len(self.chain)
         body = """<h1>&#9939;&#65039; Blockchain mini</h1>%s%s
 <p>Unduh: <a href=/chain.json>JSON (bisa diverifikasi ulang)</a> &middot; <a href=/chain.csv>CSV per blok</a> &middot;
 <a href=/pool/units.csv>statistik unit (CSV)</a> &middot; <a href=/wallet/tx.csv>transfer (CSV)</a> &middot;
 <a href=/pool>halaman mining</a> &middot; <a href=/wallet>dompet koin</a></p>
 <form method=get action=/chain><p>Uji pemalsuan: ubah <select name=apa><option value=data>data</option><option value=penemu>penemu</option><option value=transfer>jumlah transfer</option></select>
-blok <select name=uji>%s</select> <button>Simulasikan</button></p></form>
+blok # <input name=uji type=number min=1 max=%s value=1 style="width:90px"> <button>Simulasikan</button></p></form>
 <form method=post action=/chain/add><p>Tambah catatan ke blok berikutnya:<br><input name=catatan maxlength=200 placeholder="mis. Tes rantai 5 unit">
 <button>Tambah</button></p></form>
 <details><summary>Data menunggu blok berikutnya (%d)</summary><ul>%s</ul></details>
 %s
-<h2>Blok</h2>%s""" % (note, status, uji_opts or "<option disabled>belum ada blok</option>", len(pending), pend, self._score_html(),
-         "".join(cards) or "<p>Belum ada blok. Jalankan \"Mining bersama (Pi)\" di panel ESP32.</p>")
+<h2>Blok</h2>%s%s""" % (note, status, uji_opts or 1, len(pending), pend, self._score_html(), nav,
+         "".join(cards) or "<p>Belum ada blok. Jalankan \"Mining bersama (Pi)\" di panel ESP32.</p>") + nav
         return _page("Blockchain mini", body)
 
 

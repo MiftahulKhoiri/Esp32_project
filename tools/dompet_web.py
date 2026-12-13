@@ -22,7 +22,7 @@ const LA='%s';
 async function lv(){try{const d=await(await fetch('/pool/status.json?alamat='+LA)).json();
 document.getElementById('lv_h').innerHTML='&#9935;&#65039; '+d.aktif+' dari '+d.total+' node sedang mining &middot; '+d.khs.toLocaleString('id-ID')+' kH/s total';
 document.getElementById('lv_s').textContent='Mencari blok #'+d.tinggi+', target '+d.target+' nol';
-document.getElementById('lv_n').innerHTML=d.node.map(n=>'<span class=dot style="background:#22c55e"></span>'+n.nama.replace(/[<>&]/g,'')+' '+n.khs+' kH/s &middot; '+n.lapor+' dtk lalu').join('<br>')||'<small>Tidak ada node aktif. Jalankan "Mining bersama (Pi)" di panel ESP32.</small>';
+document.getElementById('lv_n').innerHTML=d.node.map(n=>'<span class=dot style="background:#22c55e"></span>'+(n.panel?'<a href="'+n.panel+'" target=_blank>'+n.nama.replace(/[<>&]/g,'')+'</a>':n.nama.replace(/[<>&]/g,''))+(n.mo?' &#9935;&#65039;':'')+' '+n.khs+' kH/s &middot; '+n.lapor+' dtk lalu').join('<br>')||'<small>Tidak ada node aktif. Jalankan "Mining bersama (Pi)" di panel ESP32.</small>';
 if(LA&&d.hadiah.length){const k='lv_last_'+LA,last=+(localStorage.getItem(k)||0),baru=d.hadiah.filter(h=>h.tinggi>last);
 if(last&&baru.length)document.getElementById('lv_r').innerHTML=baru.map(h=>'<div class=ok>&#127881; +'+h.jumlah+' koin dari blok #'+h.tinggi+(h.penemu?' oleh '+h.penemu.replace(/[<>&]/g,''):'')+(h.jenis=='blok offline'?' (blok offline)':'')+'</div>').join('')+document.getElementById('lv_r').innerHTML;
 localStorage.setItem(k,Math.max(last,...d.hadiah.map(h=>h.tinggi)))}}catch(e){document.getElementById('lv_h').textContent='Status mining tidak terbaca'}}

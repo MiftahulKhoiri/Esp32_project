@@ -26,6 +26,8 @@ ESP32 selalu menyambung keluar ke Pi (pull), jadi unit di belakang NAT rantai re
 - "Merkle" di sini adalah SHA-256 ganda dari JSON data blok (`sort_keys`, pemisah `,` dan `:`, UTF-8). Ini bukan pohon
   merkle sungguhan, supaya mudah dicek.
 - Blok sah kalau hash diawali minimal *target* digit hex nol. Target diatur di halaman `/pool` (bawaan 6, rentang 1–10).
+  Target 1–3 cocok untuk mencoba, tapi blok muncul hampir tiap detik dan rantai cepat membesar (sekitar 1 KB per blok).
+  Untuk dipakai lama, pakai 5–7.
 - Data pertama selalu **catatan hadiah**: nama penemu, ID (MAC), hotspot, firmware, IP, alamat dompet penerima, dan
   50 koin. Karena catatan ini ikut di-hash, nama penemu tidak bisa diganti tanpa merusak blok itu dan semua blok
   sesudahnya. Data lain berasal dari hasil tugas yang dikirim ke Pi, catatan dari halaman `/chain`, blok offline, dan
@@ -113,7 +115,7 @@ Sejak v2.6.1, koin pemilik disimpan di **Dompet utama** di Pi (`http://<ip-pi>:8
 |---|---|
 | `/pool` | Kecepatan total, unit aktif, target, papan skor (blok + saldo), unit, blok terbaru, ubah target |
 | `/pool/node` | Kelola node: ganti nama tampilan, keluarkan/pulihkan, lupakan, lupakan kunci |
-| `/chain` | Rantai blok dengan cek keaslian. Simulasi pemalsuan: data, penemu, atau jumlah transfer. Tambah catatan |
+| `/chain` | Rantai blok per halaman (20 blok, terbaru di atas) dengan cek keaslian. Simulasi pemalsuan: data, penemu, atau jumlah transfer. Tambah catatan |
 | `/dompet` | Dompet utama pemilik: buat, masuk, kirim, cadangan, pulihkan, unduh cadangan data Pi |
 | `/wallet` | Saldo semua dompet, mempool, transfer yang ditolak |
 | `/chain.json` | Seluruh rantai, bisa diverifikasi ulang dengan program sendiri |
@@ -143,5 +145,8 @@ Data disimpan di `~/esp32-chain/`:
   - WiFi sumber harus akses point utama (misalnya hotspot ponsel), bukan hotspot ESP32 lain. Panel memberi peringatan
     kalau sumbernya ESP32.
   - Panel lalu dibuka dari jaringan akses point utama di `http://<ip-sumber>` atau `http://<nama-unit>.local`.
+  - Cara termudah membuka panelnya: buka `/pool/node` atau `/dompet` di Pi. Nama node yang tersambung langsung ke
+    jaringan Pi menjadi tautan ke panelnya (sejak v2.6.3, unit melaporkan IP-nya). mDNS `.local` sering tidak jalan di
+    Chrome Android.
   - Kalau sumber putus 3 menit, hotspot darurat menyala. Tombol BOOT yang ditahan 5 detik juga mengembalikan pengaturan
     pabrik, termasuk hotspot.

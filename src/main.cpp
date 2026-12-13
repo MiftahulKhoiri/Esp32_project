@@ -2788,7 +2788,8 @@ static bool poolGetWork(const String &base, PoolWork &w) {
   http.setConnectTimeout(3000);
   http.setTimeout(5000);
   String url = base + "/pool/work?id=" + myId + "&name=" + urlEnc(hostName()) + "&hs=" + String((uint32_t)(ps->khs * 1000)) +
-               "&ssid=" + urlEnc(cfg.apSsid) + "&fw=" + urlEnc(FW_VERSION) + "&addr=" + payAddr() + "&own=" + String(walAddr);
+               "&ssid=" + urlEnc(cfg.apSsid) + "&fw=" + urlEnc(FW_VERSION) + "&addr=" + payAddr() + "&own=" + String(walAddr) +
+               "&sta=" + WiFi.localIP().toString() + "&mo=" + String(apOn ? 0 : 1);
   if (!http.begin(url)) return false;
   int code = http.GET();
   String b = code == 200 ? http.getString() : "";

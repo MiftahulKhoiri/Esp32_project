@@ -1633,9 +1633,8 @@ void sendMsg(const String &title, const String &text, int redirectSec, int code 
   server.send(code, "text/html; charset=utf-8", h);
 }
 
-void sendPage(const char *page) {
-  String p = FPSTR(page);
-  p.replace("%STYLE%", PAGE_STYLE);
+// Isi placeholder %..% pada satu potongan halaman
+static void fillPage(String &p, const String &txOpts) {
   p.replace("%CSRF%", csrfToken);
   p.replace("%FW%", FW_VERSION);
   p.replace("%BUILD%", FW_BUILD);
@@ -1655,17 +1654,51 @@ void sendPage(const char *page) {
   p.replace("%WD_RS%", String(cfg.wdRs));
   p.replace("%UPD_URL%", htmlEsc(cfg.updUrl));
   p.replace("%UPD_AUTO%", String(cfg.updAuto));
+  p.replace("%TX_OPTS%", txOpts);
+}
+
+// Halaman dikirim per potongan (~2 KB, dipotong di akhir baris) dengan chunked transfer. Sebelumnya seluruh
+// halaman (~50 KB) disusun dalam satu String; saat heap terfragmentasi String.replace("%STYLE%") gagal diam-diam,
+// sehingga CSS tidak terkirim dan panel tampil polos (v2.6.1).
+void sendPage(const char *page) {
+  String txOpts;
   {
     static const uint8_t lv[] = {78, 76, 74, 68, 60, 52, 44, 34, 28, 20, 8};
-    String o;
     for (uint8_t v : lv) {
-      o += "<option value=\"" + String(v) + "\"" + (v == cfg.txPow ? " selected" : "") + ">" + String(v / 4.0, 2) +
-           " dBm" + (v == 78 ? " (maks, bawaan)" : "") + "</option>";
+      txOpts += "<option value=\"" + String(v) + "\"" + (v == cfg.txPow ? " selected" : "") + ">" + String(v / 4.0, 2) +
+                " dBm" + (v == 78 ? " (maks, bawaan)" : "") + "</option>";
     }
-    p.replace("%TX_OPTS%", o);
   }
   server.sendHeader("Cache-Control", "no-store");
-  server.send(200, "text/html; charset=utf-8", p);
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/html; charset=utf-8", "");
+  size_t n = strlen(page), i = 0;
+  while (i < n) {
+    size_t e = i + 2048;
+    if (e >= n) e = n;
+    else {
+      while (e < n && page[e] != '\n') e++;
+      if (e < n) e++;
+    }
+    String c;
+    if (!c.reserve(e - i + 256)) {
+      Log.println("[WEB] Memori tidak cukup untuk mengirim halaman");
+      break;
+    }
+    c.concat(page + i, e - i);
+    int st = c.indexOf("%STYLE%");
+    if (st >= 0) {
+      String a = c.substring(0, st);
+      fillPage(a, txOpts);
+      server.sendContent(a);
+      server.sendContent(PAGE_STYLE);
+      c = c.substring(st + 7);
+    }
+    fillPage(c, txOpts);
+    server.sendContent(c);
+    i = e;
+  }
+  server.sendContent("");
 }
 
 void handleRoot() {

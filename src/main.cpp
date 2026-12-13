@@ -42,6 +42,7 @@
 #include <lwip/netif.h>
 #include <lwip/pbuf.h>
 #include <stdarg.h>
+#include <nvs.h>
 
 // ---------- Log ke Serial + buffer untuk panel (log realtime) ----------
 // Semua pesan firmware ditulis lewat Log.print*/Log.printf: keluar di Serial (USB) dan disimpan
@@ -1192,7 +1193,7 @@ if(j.chain)r.push(['Rantai di atas',e(j.chain)]);
 r.push(['Hotspot',e(j.ap_ssid)+' ('+j.ap_ip+')'],['Klien terhubung',j.clients+' / '+j.max_cli],['NAT',j.napt&&j.sta?'<span class=ok>Jalan</span>':'<span class=bad>Belum jalan</span>']);
 r.push(['Internet',j.wd_int==0?'<small>watchdog mati</small>':j.inet?'<span class=ok>Tersambung</span>'+(j.inet_chk>=0?' <small>(cek '+j.inet_chk+' dtk lalu)</small>':''):'<span class=bad>Putus</span>'+(j.inet_ok>=0?' <small>(terakhir jalan '+fmt(j.inet_ok)+' lalu)</small>':' <small>(belum pernah jalan sejak boot)</small>')]);
 r.push(['Tindakan watchdog terakhir',e(j.wd_act)+(j.wd_age>=0?' <small>('+fmt(j.wd_age)+' lalu)</small>':'')]);
-r.push(['Uptime',fmt(j.up)+' <small>(reset: '+e(j.reset)+')</small>'],['RAM bebas',Math.round(j.heap/1024)+' KB <small>(terendah '+Math.round(j.heap_min/1024)+' KB)</small>'],['Suhu chip',j.temp.toFixed(1)+' &deg;C'+(j.temp_approx?' <small>(perkiraan, sensor ESP32 klasik tidak akurat)</small>':'')],['Daya pancar',(j.tx/4)+' dBm'],['Firmware','v'+e(j.fw)+'<br><small>build '+e(j.build)+', slot '+e(j.part)+'</small>'],['Chip',e(j.chip)],['Nama unit',e(j.host)+'.local'],['ID unit',j.id]);
+r.push(['Uptime',fmt(j.up)+' <small>(reset: '+e(j.reset)+')</small>'],['RAM bebas',Math.round(j.heap/1024)+' KB <small>(terendah '+Math.round(j.heap_min/1024)+' KB)</small>'],['Suhu chip',j.temp.toFixed(1)+' &deg;C'+(j.temp_approx?' <small>(perkiraan, sensor ESP32 klasik tidak akurat)</small>':'')],['Daya pancar',(j.tx/4)+' dBm'],['Firmware','v'+e(j.fw)+'<br><small>build '+e(j.build)+', slot '+e(j.part)+'</small>'],['Chip',e(j.chip)],['Nama unit',e(j.host)+'.local'],['ID unit',j.id]);;if(j.slot){const pc=Math.round(j.fw_size*100/j.slot);r.push(['Penyimpanan firmware',Math.round(j.fw_size/1024)+' KB dari '+Math.round(j.slot/1024)+' KB ('+pc+'%), sisa '+Math.round((j.slot-j.fw_size)/1024)+' KB untuk update<br><progress max=100 value='+pc+'></progress>'],['Penyimpanan pengaturan (NVS)',j.nvs_used+' dari '+j.nvs_total+' entri terpakai'],['Flash total',(j.fl_total/1048576).toFixed(0)+' MB'])}
 if(j.ota=='pending')r.push(['Firmware','<span class=warn>Baru dipasang, sedang diuji</span>']);
 if(j.ota=='rollback')r.push(['Firmware','<span class=bad>Update terakhir gagal, sudah kembali ke firmware lama</span>']);
 $('st').innerHTML=r.map(x=>'<tr><td>'+x[0]+'</td><td>'+x[1]+'</td></tr>').join('');
@@ -1433,6 +1434,16 @@ void handleStatus() {
   j += ",\"heap\":" + String(ESP.getFreeHeap());
   j += ",\"heap_min\":" + String(ESP.getMinFreeHeap());
   j += ",\"temp\":" + String(temperatureRead(), 1);
+  // Penyimpanan: ukuran firmware dihitung sekali (membaca header image butuh waktu)
+  static uint32_t fwSize = 0;
+  if (!fwSize) fwSize = ESP.getSketchSize();
+  nvs_stats_t ns = {};
+  nvs_get_stats(NULL, &ns);
+  j += ",\"fl_total\":" + String((unsigned long)ESP.getFlashChipSize());
+  j += ",\"fw_size\":" + String((unsigned long)fwSize);
+  j += ",\"slot\":" + String((unsigned long)(run ? run->size : 0));
+  j += ",\"nvs_used\":" + String((unsigned long)ns.used_entries);
+  j += ",\"nvs_total\":" + String((unsigned long)ns.total_entries);
 #if CONFIG_IDF_TARGET_ESP32
   j += ",\"temp_approx\":true";
 #else

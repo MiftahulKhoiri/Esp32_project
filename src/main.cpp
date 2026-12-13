@@ -1163,7 +1163,8 @@ void updateLed() {
   ".card:not(.shi) .hint{display:none!important}" \
   ".card>small.hint,.card>div>small.hint{display:block;background:#0f172a;border-left:3px solid #2563eb;padding:8px 10px;border-radius:6px;margin:8px 0}" \
   ".lt .card>small.hint,.lt .card>div>small.hint{background:#f1f5f9}" \
-  ".tsel button{margin-right:8px}.tsel button.on{outline:2px solid #60a5fa}"
+  ".tsel button{margin-right:8px}.tsel button.on{outline:2px solid #60a5fa}" \
+  ".dt .off{opacity:.07}.lt .dt .off{opacity:.025}"
 
 const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>ESP32 Repeater</title><style>%STYLE%</style></head><body><main>
@@ -1177,6 +1178,11 @@ const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta ch
 (termasuk semua klien hotspot).</small>
 <canvas id="c_net"></canvas><canvas id="c_rssi"></canvas><canvas id="c_cl"></canvas><canvas id="c_heap"></canvas><canvas id="c_temp"></canvas>
 </details>
+<details class="card" id="d_log"><summary>📜 Log realtime</summary>
+<small>Pesan yang sama dengan Serial monitor (USB), tanpa kabel. ESP32 menyimpan sekitar 4 KB pesan terakhir.</small>
+<pre id="lg"></pre>
+<label><input type="checkbox" id="las" checked>Gulir otomatis ke pesan terbaru</label>
+<button type="button" class="sec" onclick="$('lg').textContent='';toast('Tampilan log dibersihkan')">Bersihkan tampilan</button></details>
 <details class="card" id="d_tk"><summary>🧮 Tugas</summary>
 <small>Jalankan program kecil di ESP32 dan lihat progres serta hasilnya langsung. Satu tugas pada satu waktu;
 hotspot tetap berjalan selama tugas dikerjakan.</small>
@@ -1187,11 +1193,6 @@ hotspot tetap berjalan selama tugas dikerjakan.</small>
 <button type="button" class="sec" id="tsb" onclick="tkStop()" disabled>Hentikan</button>
 <progress id="tp" max="100" value="0"></progress>
 <table style="margin-top:8px"><tr><td>Status</td><td id="ts">-</td></tr><tr><td>Hasil</td><td id="tr">-</td></tr></table></details>
-<details class="card" id="d_log"><summary>📜 Log realtime</summary>
-<small>Pesan yang sama dengan Serial monitor (USB), tanpa kabel. ESP32 menyimpan sekitar 4 KB pesan terakhir.</small>
-<pre id="lg"></pre>
-<label><input type="checkbox" id="las" checked>Gulir otomatis ke pesan terbaru</label>
-<button type="button" class="sec" onclick="$('lg').textContent='';toast('Tampilan log dibersihkan')">Bersihkan tampilan</button></details>
 <details class="card" id="d_th"><summary>📋 Riwayat tugas</summary>
 <small>10 hasil terakhir, tersimpan di ESP32 sampai restart. Kirim ke Pi untuk menyimpan permanen.</small>
 <table id="th" class="cl"><tr><td><small>Belum ada</small></td></tr></table>
@@ -1331,7 +1332,7 @@ function seg7(t){const H=(x,y)=>(x+7)+','+y+' '+(x+12)+','+(y-5)+' '+(x+48)+','+
 V=(x,y)=>x+','+(y+2)+' '+(x+5)+','+(y+7)+' '+(x+5)+','+(y+40)+' '+x+','+(y+45)+' '+(x-5)+','+(y+40)+' '+(x-5)+','+(y+7);
 let o='',x=0;for(const c of t){if(c==':'){o+='<circle cx="'+(x+8)+'" cy="32" r="5"/><circle cx="'+(x+8)+'" cy="68" r="5"/>';x+=18;continue}
 const m=c=='-'?64:SG[+c]||0,P=[H(x,5),V(x+55,3),V(x+55,48),H(x,95),V(x+5,48),V(x+5,3),H(x,50)];
-P.forEach((q,i)=>o+='<polygon points="'+q+'"'+(m>>i&1?'':' opacity=".08"')+'/>');x+=72}
+P.forEach((q,i)=>o+='<polygon points="'+q+'"'+(m>>i&1?'':' class="off"')+'/>');x+=72}
 return '<svg viewBox="-2 -2 '+(x-8)+' 104" fill="currentColor">'+o+'</svg>'}
 function clkDraw(){const n=tOff==null?null:Date.now()+tOff;
 $('clk').textContent='\u{1F4C5} '+(n==null?'Jam belum sinkron (menunggu internet)':ts12(n,2)+' WITA');
@@ -1384,7 +1385,7 @@ if(t){p.textContent=(p.textContent+t).slice(-30000);if($('las').checked)p.scroll
 setInterval(lgTick,1000);
 // Tugas
 let TK=[],TH=[];
-function tkInfo(){const t=TK.find(t=>t.id==$('tk').value);if(!t)return;$('tkd').innerHTML='<small>'+e(t.desc)+'</small>';$('ta').value=t.def}
+function tkInfo(){const t=TK.find(t=>t.id==$('tk').value);if(!t)return;$('tkd').innerHTML='<small class="hint">'+e(t.desc)+'</small>';$('ta').value=t.def}
 function tkShow(j){if(!TK.length&&j.list){TK=j.list;$('tk').innerHTML=TK.map(t=>'<option value="'+e(t.id)+'">'+e(t.label)+'</option>').join('');tkInfo()}
 $('ts').innerHTML=j.run?'<span class=warn>Berjalan: '+e(j.name)+'</span> <small>'+(j.ms/1000).toFixed(1)+' dtk</small>':j.name?'Selesai: '+e(j.name)+' <small>('+(j.ms/1000).toFixed(1)+' dtk)</small>':'Belum ada tugas';
 $('tp').value=j.pct;$('tr').textContent=j.msg||'-';$('tr').style.whiteSpace='pre-line';$('tb').disabled=j.run;$('tsb').disabled=!j.run;
@@ -1406,7 +1407,7 @@ $('fset').addEventListener('submit',()=>toast('Menyimpan... unit akan restart'))
 document.querySelectorAll('details.card').forEach(d=>d.addEventListener('toggle',()=>{saveOpen();if(!d.open)return;
 if(d.id=='d_st'||d.id=='d_cl'||d.id=='d_up'||d.id=='d_inf')st();if(d.id=='d_lv')lvTick();if(d.id=='d_log')lgTick();if(d.id=='d_tk'||d.id=='d_th')tkTick()}));
 // Menu utama di bawah: hanya bagian dari kelompok terpilih yang tampil
-const TABS={home:['',[]],pantau:['\u{1F4CA} Pantau',['d_st','d_cl','d_lv']],alat:['\u{1F9EE} Alat',['d_tk','d_log','d_th']],
+const TABS={home:['',[]],pantau:['\u{1F4CA} Pantau',['d_st','d_cl','d_lv']],alat:['\u{1F9EE} Alat',['d_log','d_tk','d_th']],
 atur:['\u2699\uFE0F Pengaturan',['d_wifi','d_hs','d_wd','d_us','d_sec','d_tp']],sistem:['\u{1F6E0}\uFE0F Sistem',['d_inf','d_up','d_fw','d_dev']]};
 function tab(g){if(!TABS[g])g='home';const ids=TABS[g][1];const h=g=='home';
 $('dash').style.display=h?'block':'none';$('top').style.display=h?'none':'';

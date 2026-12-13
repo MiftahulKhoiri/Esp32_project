@@ -43,6 +43,10 @@
 #include <lwip/pbuf.h>
 #include <stdarg.h>
 #include <nvs.h>
+#include <time.h>
+
+// Zona waktu jam nyata (POSIX TZ): WITA = UTC+8
+#define TZ_POSIX "WITA-8"
 
 // ---------- Log ke Serial + buffer untuk panel (log realtime) ----------
 // Semua pesan firmware ditulis lewat Log.print*/Log.printf: keluar di Serial (USB) dan disimpan
@@ -52,12 +56,43 @@ class LogTee : public Print {
  public:
   size_t write(uint8_t c) override { return write(&c, 1); }
   size_t write(const uint8_t *b, size_t n) override {
+    size_t i = 0;
+    while (i < n) {
+      if (bol) {
+        char p[24];
+        stamp(p, sizeof(p));
+        raw((const uint8_t *)p, strlen(p));
+        bol = false;
+      }
+      size_t j = i;
+      while (j < n && b[j] != '\n') j++;
+      if (j < n) {
+        j++;
+        bol = true;
+      }
+      raw(b + i, j - i);
+      i = j;
+    }
+    return n;
+  }
+  // [13:05:22] setelah jam tersinkron NTP, [+12.3s] (uptime) sebelumnya
+  static void stamp(char *p, size_t len) {
+    time_t t = time(nullptr);
+    if (t > 1700000000) {
+      struct tm tm;
+      localtime_r(&t, &tm);
+      strftime(p, len, "[%H:%M:%S] ", &tm);
+    } else {
+      unsigned long ms = millis();
+      snprintf(p, len, "[+%lu.%lus] ", ms / 1000, (ms / 100) % 10);
+    }
+  }
+  void raw(const uint8_t *b, size_t n) {
     Serial.write(b, n);
     portENTER_CRITICAL(&mux);
     for (size_t i = 0; i < n; i++) buf[(seq + i) % LOG_BUF] = (char)b[i];
     seq += n;
     portEXIT_CRITICAL(&mux);
-    return n;
   }
   // Salin teks sejak posisi 'from'. cut = true kalau sebagian sudah tertimpa. Mengembalikan posisi berikutnya.
   uint32_t readFrom(uint32_t from, String &out, bool &cut) {
@@ -93,6 +128,7 @@ class LogTee : public Print {
  private:
   char buf[LOG_BUF];
   uint32_t seq = 0;
+  volatile bool bol = true;  // posisi di awal baris
   portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 };
 LogTee Log;
@@ -1092,7 +1128,7 @@ void updateLed() {
 
 const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>ESP32 Repeater</title><style>%STYLE%</style></head><body><main>
-<h1>ESP32 WiFi Repeater <small>v%FW%</small></h1><small>Build %BUILD%</small>
+<h1>ESP32 WiFi Repeater <small>v%FW%</small></h1><div id="clk" style="font-size:1.05em;margin-bottom:4px">&#128339; ...</div><small>Build %BUILD%</small>
 <small>Ketuk judul bagian untuk membuka atau menutupnya.</small>
 <details class="card" id="d_st" style="margin-top:12px"><summary>🩺 Status</summary><table id="st"><tr><td>Memuat...</td></tr></table></details>
 <details class="card" id="d_cl"><summary>📱 Klien hotspot</summary><table id="cl" class="cl"><tr><td>Memuat...</td></tr></table></details>
@@ -1221,6 +1257,12 @@ async function pull(i){if(i&&!confirm('Unduh dan pasang firmware dari server? Un
 $('ur').textContent='Memulai...';try{const r=await fetch('/pull',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:'install='+i});
 $('ur').textContent=await r.text();setTimeout(st,1500)}catch(x){$('ur').textContent='Gagal menghubungi unit'}}
 const D=id=>$(id).open;
+// Jam nyata: ambil waktu ESP32 tiap menit, jalan sendiri tiap detik di browser
+let tOff=null;
+async function clk(){try{const j=await(await fetch('/live')).json();tOff=j.now?j.now*1000-Date.now():null}catch(x){}}
+function clkDraw(){$('clk').textContent='\u{1F552} '+(tOff==null?'Jam belum sinkron (menunggu internet)':new Date(Date.now()+tOff).toLocaleString('id-ID',
+{timeZone:'Asia/Makassar',weekday:'long',day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})+' WITA')}
+clk();setInterval(clk,60000);setInterval(clkDraw,1000);
 function once(f){let b=0;return async()=>{if(b)return;b=1;try{await f()}catch(x){}b=0}}
 const stTick=()=>{if(D('d_st')||D('d_cl')||D('d_up'))st()};
 setInterval(stTick,5000);
@@ -1748,6 +1790,8 @@ void handleLive() {
   j += ",\"rx\":" + String((unsigned long)staRxBytes);
   j += ",\"tx\":" + String((unsigned long)staTxBytes);
   j += ",\"heap\":" + String((unsigned long)ESP.getFreeHeap());
+  time_t now = time(nullptr);
+  j += ",\"now\":" + String((unsigned long)(now > 1700000000 ? now : 0));
   j += ",\"temp\":" + String(temperatureRead(), 1) + "}";
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", j);
@@ -2024,6 +2068,7 @@ void setup() {
   csrfToken = randomHex(16);
   loadConfig();
   startWiFi();
+  configTzTime(TZ_POSIX, "pool.ntp.org", "time.google.com", "time.cloudflare.com");  // jam nyata lewat NTP
   startWeb();
   loopBeat = millis();
   xTaskCreate(systemTask, "sys_wd", 6144, nullptr, 1, nullptr);
@@ -2052,6 +2097,11 @@ void loop() {
   } else {
     pressed = 0;
     resetHolding = false;
+  }
+  static bool timeSynced = false;
+  if (!timeSynced && time(nullptr) > 1700000000) {
+    timeSynced = true;
+    Log.println("[NTP] Jam tersinkron");
   }
   updateLed();
   delay(2);

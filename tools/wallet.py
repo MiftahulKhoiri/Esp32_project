@@ -100,6 +100,7 @@ class Ledger:
 
     def __init__(self):
         self.bal, self.nonce, self.hist = {}, {}, {}
+        self.undist = {}   # tinggi blok -> hadiah yang belum dibagi (dibagi di blok berikutnya)
 
     def _h(self, addr, e):
         self.hist.setdefault(addr, []).append(e)
@@ -109,7 +110,35 @@ class Ledger:
         h, t = b["height"], b["time"]
         for d in b["data"]:
             j = d.get("jenis")
-            if j in ("hadiah", "blok offline") and d.get("alamat"):
+            if j == "hadiah" and d.get("dibagi"):
+                # hadiah blok ini dibagi ke semua penyumbang kerja (share) lewat catatan "bagi hadiah" di blok berikutnya
+                if d.get("koin") != REWARD:
+                    errs.append("hadiah tidak sah (%s koin, seharusnya %d)" % (d.get("koin"), REWARD))
+                    continue
+                self.undist[h] = REWARD
+                if d.get("alamat"):
+                    self._h(d["alamat"], {"tinggi": h, "waktu": t, "jenis": "temuan", "jumlah": 0, "lawan": "",
+                                          "penemu": d.get("penambang", ""),
+                                          "catatan": "menemukan blok, hadiah dibagi sesuai share", "txid": ""})
+            elif j == "bagi hadiah":
+                n, parts = d.get("blok"), d.get("pembagian", [])
+                total = sum(p.get("koin", 0) for p in parts)
+                if n not in self.undist:
+                    errs.append("pembagian hadiah blok #%s tidak sah (blok tidak ada / sudah dibagi)" % n)
+                    continue
+                if (parts and total != self.undist[n]) or any(not ADDR_RE.match(p.get("alamat", "")) or p.get("koin", 0) < 0 for p in parts):
+                    errs.append("pembagian hadiah blok #%s tidak sah (jumlah %s, seharusnya %d)" % (n, total, self.undist[n]))
+                    continue
+                del self.undist[n]
+                for p in parts:
+                    if p["koin"] <= 0:
+                        continue
+                    self.bal[p["alamat"]] = self.bal.get(p["alamat"], 0) + p["koin"]
+                    self._h(p["alamat"], {"tinggi": h, "waktu": t, "jenis": "bagi hadiah", "jumlah": p["koin"], "lawan": "",
+                                          "penemu": d.get("penemu", ""), "blok": n,
+                                          "catatan": "bagian hadiah blok #%d (%s: %s share, %s%%)" % (
+                                              n, p.get("penambang", ""), p.get("share", 0), p.get("persen", 0)), "txid": ""})
+            elif j in ("hadiah", "blok offline") and d.get("alamat"):
                 want = REWARD if j == "hadiah" else OFFLINE_REWARD
                 if d.get("koin") != want or not ADDR_RE.match(d["alamat"]):
                     errs.append("hadiah tidak sah (%s koin, seharusnya %d)" % (d.get("koin"), want))

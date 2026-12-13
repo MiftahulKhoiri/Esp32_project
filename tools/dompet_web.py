@@ -24,7 +24,7 @@ document.getElementById('lv_h').innerHTML='&#9935;&#65039; '+d.aktif+' dari '+d.
 document.getElementById('lv_s').textContent='Mencari blok #'+d.tinggi+', target '+d.target+' nol';
 document.getElementById('lv_n').innerHTML=d.node.map(n=>'<span class=dot style="background:#22c55e"></span>'+(n.panel?'<a href="'+n.panel+'" target=_blank>'+n.nama.replace(/[<>&]/g,'')+'</a>':n.nama.replace(/[<>&]/g,''))+(n.mo?' &#9935;&#65039;':'')+' '+n.khs+' kH/s &middot; '+n.lapor+' dtk lalu').join('<br>')||'<small>Tidak ada node aktif. Jalankan "Mining bersama (Pi)" di panel ESP32.</small>';
 if(LA&&d.hadiah.length){const k='lv_last_'+LA,last=+(localStorage.getItem(k)||0),baru=d.hadiah.filter(h=>h.tinggi>last);
-if(last&&baru.length)document.getElementById('lv_r').innerHTML=baru.map(h=>'<div class=ok>&#127881; +'+h.jumlah+' koin dari blok #'+h.tinggi+(h.penemu?' oleh '+h.penemu.replace(/[<>&]/g,''):'')+(h.jenis=='blok offline'?' (blok offline)':'')+'</div>').join('')+document.getElementById('lv_r').innerHTML;
+if(last&&baru.length)document.getElementById('lv_r').innerHTML=baru.map(h=>'<div class=ok>&#127881; +'+h.jumlah+' koin dari blok #'+h.tinggi+(h.penemu?' oleh '+h.penemu.replace(/[<>&]/g,''):'')+(h.jenis=='blok offline'?' (blok offline)':h.jenis=='bagi hadiah'?' (bagian share blok #'+h.blok+')':'')+'</div>').join('')+document.getElementById('lv_r').innerHTML;
 localStorage.setItem(k,Math.max(last,...d.hadiah.map(h=>h.tinggi)))}}catch(e){document.getElementById('lv_h').textContent='Status mining tidak terbaca'}}
 lv();setInterval(lv,5000);
 </script>"""
@@ -118,7 +118,8 @@ def _mine(pool, s, q):
                                                          pool_chain._grp(w["saldo"])) for w in others)
     hist = "".join("<tr><td class=%s><b>%s%s</b></td><td>%s<br><small>%s%s</small></td></tr>"
                    % ("wp" if e["jumlah"] > 0 else "wm", "+" if e["jumlah"] > 0 else "", pool_chain._grp(e["jumlah"]),
-                      {"hadiah": "&#127942; hadiah blok", "blok offline": "&#128225; hadiah blok offline"}.get(
+                      {"hadiah": "&#127942; hadiah blok", "blok offline": "&#128225; hadiah blok offline",
+                       "bagi hadiah": "&#9935;&#65039; " + esc(e["catatan"]), "temuan": "&#127942; " + esc(e["catatan"])}.get(
                           e["jenis"], ("ke " if e["jenis"] == "kirim" else "dari ") + esc(e["nama_lawan"] or e["lawan"][:16])),
                       esc(e["status"]), (" &middot; " + esc(e["catatan"])) if e["catatan"] and e["jenis"] in ("kirim", "terima") else "")
                    for e in info["riwayat"]) or "<tr><td colspan=2>Belum ada</td></tr>"
@@ -147,7 +148,13 @@ def _mine(pool, s, q):
                          if name == pool.owner else ""),
         opts, hist,
         ("<h2>&#128101; Pendaftaran akun</h2><p>Kamu pemilik. Kode pendaftaran untuk akun baru: <code style='font-size:1.4em'>%s</code></p>"
-         "<form method=post action=/dompet/kode><button>Buat kode baru</button></form>" % esc(pool.reg_code))
+         "<form method=post action=/dompet/kode><button>Buat kode baru</button></form>"
+         "<h2>&#128260; Mulai rantai baru</h2><p><small>Rantai sekarang (%d blok) diarsipkan ke ~/esp32-chain/arsip/, lalu "
+         "rantai dimulai dari nol dengan aturan baru. Akun dompet, kunci, dan node terdaftar tetap, tapi <b>semua saldo kembali "
+         "ke 0</b> karena saldo dihitung dari rantai.</small></p><form method=post action=/dompet/reset>"
+         "<input name=konfirmasi placeholder='ketik MULAI BARU' maxlength=12 autocomplete=off><br>"
+         "<input name=sandi type=password placeholder='sandi dompet kamu'><br><button class=danger>Arsipkan dan mulai baru</button></form>"
+         % (esc(pool.reg_code), len(pool.chain)))
         if name == pool.owner else "")
     return _ok(body, "Dompet " + name)
 
@@ -224,6 +231,13 @@ def handle(pool, method, path, q, form, tok):
     if path == "/dompet/kode" and s[0] == pool.owner:
         pool.new_reg_code()
         return _go("/dompet/saya?pesan=" + quote("Kode pendaftaran baru dibuat"))
+    if path == "/dompet/reset" and s[0] == pool.owner:
+        if form.get("konfirmasi", "").strip().upper() != "MULAI BARU":
+            return _go("/dompet/saya?ok=0&pesan=" + quote("Ketik MULAI BARU untuk konfirmasi"))
+        if not st.check_password(s[0], form.get("sandi", "")):
+            return _go("/dompet/saya?ok=0&pesan=" + quote("Sandi salah"))
+        dst, n = pool.reset_chain()
+        return _go("/dompet/saya?pesan=" + quote("Rantai baru dimulai. %d blok lama diarsipkan di %s" % (n, dst)))
     if path == "/dompet/utama" and s[0] == pool.owner:
         pool.set_utama(st.get(s[0])["alamat"])
         return _go("/dompet/saya?pesan=" + quote("Sekarang dompet utama: hadiah mining node masuk ke sini"))

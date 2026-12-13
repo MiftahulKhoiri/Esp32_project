@@ -53,6 +53,7 @@ Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.6.0 d
   - Semua unit menambang rantai yang sama, dikoordinasi Pi. Identitas penemu ada di dalam blok, dan ada papan skor.
   - Kalau Pi mati, unit menambang sendiri dan mengirim blok offline saat Pi aktif lagi.
   - **Dompet utama** pemilik di Pi (terenkripsi sandi, cadangan wajib, bisa dipulihkan). Hadiah 50 koin per blok masuk ke sana, jadi koin aman walau node rusak.
+  - **Hadiah dibagi sesuai kerja** (v2.7): unit mengirim share yang diperiksa Pi, 50 koin per blok dibagi ke semua unit sesuai share. **Kesulitan otomatis** menjaga satu blok kira-kira tiap 2 menit. Pemilik bisa mulai rantai baru (rantai lama diarsipkan).
   - Dompet ECDSA secp256k1 per unit untuk identitas dan tanda tangan, serta transfer bertanda tangan.
   - Pi menolak transfer ganda, saldo kurang, dan tanda tangan palsu.
   - Mode khusus mining (hotspot mati) dan ikut mining otomatis setelah restart.

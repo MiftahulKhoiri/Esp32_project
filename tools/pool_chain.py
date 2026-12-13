@@ -24,6 +24,7 @@ import hashlib
 import html
 import io
 import json
+import math
 import os
 import struct
 import threading
@@ -38,6 +39,8 @@ STATE = os.path.join(DIR, "pool.json")
 PENDING = os.path.join(DIR, "pending.json")
 TXLOG = os.path.join(DIR, "tx_ditolak.jsonl")
 DEFAULT_ZEROS = 6
+AUTO_MIN, AUTO_MAX = 3, 10   # batas target nol saat kesulitan otomatis
+MAX_SHARES = 32              # share per kiriman
 MAX_DATA = 20          # item data per blok (di luar catatan hadiah)
 ACTIVE_SEC = 90        # unit dianggap aktif kalau melapor dalam 90 detik terakhir
 JOB_REFRESH = 120      # pekerjaan diperbarui kalau ada data baru dan pekerjaan sudah berumur 2 menit
@@ -136,6 +139,12 @@ class Pool:
                 self.chain = [json.loads(l) for l in f if l.strip()]
         st = _load_json(STATE, {})
         self.zeros = int(st.get("zeros", DEFAULT_ZEROS))
+        self.auto = bool(st.get("otomatis", True))        # kesulitan otomatis
+        self.block_min = float(st.get("menit_blok", 5))   # target waktu per blok (menit)
+        self.round = st.get("ronde", {})                  # share per unit sejak blok terakhir
+        self.round_seen = set()
+        self.rate = []                                    # (waktu, poin) 10 menit terakhir, untuk perkiraan kecepatan
+        self._rt_at = 0
         self.units = st.get("units", {})
         self.offline_seen = set(st.get("offline_seen", []))
         self.utama = st.get("utama", "")          # alamat dompet utama di Pi (penerima hadiah bawaan)
@@ -156,7 +165,8 @@ class Pool:
 
     # ---------- penyimpanan ----------
     def _save_state(self):
-        _save_json(STATE, {"zeros": self.zeros, "units": self.units, "utama": self.utama, "pemilik": self.owner, "kode_daftar": self.reg_code,
+        _save_json(STATE, {"zeros": self.zeros, "otomatis": self.auto, "menit_blok": self.block_min, "ronde": self.round,
+                           "units": self.units, "utama": self.utama, "pemilik": self.owner, "kode_daftar": self.reg_code,
                            "offline_seen": sorted(self.offline_seen)[-500:]})
 
     def _save_pending(self):
@@ -186,7 +196,34 @@ class Pool:
         self.job = j
         return j
 
+    def est_hashrate(self):
+        """Kecepatan total (H/s) dari share yang terverifikasi 10 menit terakhir; cadangan: laporan unit."""
+        now = time.time()
+        self.rate = [(t, p) for t, p in self.rate if now - t < 600]
+        if len(self.rate) >= 5:
+            span = max(60.0, now - self.rate[0][0])
+            return sum(p for _, p in self.rate) / span, "share"
+        rep = sum(u.get("hs", 0) for u in self.units.values()
+                  if now - u.get("last", 0) < ACTIVE_SEC and not u.get("kicked"))
+        return rep, "laporan unit"
+
+    def _retarget(self):
+        """Kesulitan otomatis: pilih jumlah nol supaya satu blok kira-kira tiap <menit_blok> menit."""
+        if not self.auto or time.time() - self._rt_at < 60:
+            return
+        self._rt_at = time.time()
+        hs, _ = self.est_hashrate()
+        if hs <= 0:
+            return
+        z = max(AUTO_MIN, min(AUTO_MAX, int(round(math.log(hs * self.block_min * 60, 16)))))
+        if z != self.zeros:
+            print("Pool: kesulitan otomatis %d -> %d nol (%.1f kH/s, target %.1f menit/blok)"
+                  % (self.zeros, z, hs / 1000, self.block_min), flush=True)
+            self.zeros = z
+            self._save_state()
+
     def _current_job(self):
+        self._retarget()
         j = self.job
         if (j is None or j["prev"] != self.tip() or j["zeros"] != self.zeros
                 or (len(self.pending) and [d["uid"] for d in j["data"]] != [d["uid"] for d in self.pending[:MAX_DATA]]
@@ -204,6 +241,7 @@ class Pool:
             pay = self.payout(unit)
             if pay:
                 cb["alamat"], cb["koin"] = pay, wallet.REWARD
+            cb["koin"], cb["dibagi"] = wallet.REWARD, True   # hadiah dibagi ke penyumbang share di blok berikutnya
             data = [cb] + j["data"]
             u = {"data": data, "merkle": merkle_of(data), "pos": 0}
             j["units"][uid] = u
@@ -244,8 +282,18 @@ class Pool:
             u["pos"] = pos + count
             ext, start = pos >> 32, pos & 0xffffffff
             hdr = header(j["prev"], u["merkle"], j["time"] + ext)
-            return ("job=%s\next=%d\nhdr=%s\nstart=%d\ncount=%d\nzeros=%d\nheight=%d\n"
-                    % (j["id"], ext, hdr.hex(), start, count, j["zeros"], j["height"]))
+            # Target share: lebih mudah dari target blok, kira-kira 16 share per potongan kerja. Share = bukti kerja
+            # yang bisa dicek Pi, dipakai untuk membagi hadiah blok sesuai kontribusi tiap unit.
+            sz = 0
+            if j["zeros"] >= 2:
+                sz = min(j["zeros"] - 1, max(1, int(math.ceil(math.log(max(count / 16.0, 2), 16)))))
+            sh = u.setdefault("sz", {})
+            sh[str(pos)] = [sz, count]
+            if len(sh) > 64:
+                for k in list(sh)[:-64]:
+                    del sh[k]
+            return ("job=%s\next=%d\nhdr=%s\nstart=%d\ncount=%d\nzeros=%d\nheight=%d\nshare=%d\n"
+                    % (j["id"], ext, hdr.hex(), start, count, j["zeros"], j["height"], sz))
 
     def submit(self, kv, ip):
         uid = kv.get("id", "")[:32]
@@ -265,11 +313,69 @@ class Pool:
             bz = int(kv.get("bestz", 0) or 0)
             if bz > unit.get("bestz", 0):
                 unit["bestz"], unit["best"] = bz, kv.get("best", "")[:64]
-            res = "status=kerja\nheight=%d\n" % (len(self.chain) + 1)
+            nsh = self._shares(kv, uid, name, unit) if kv.get("shares") or "nonce" in kv else 0
+            res = "status=kerja\nheight=%d\nshare_ok=%d\n" % (len(self.chain) + 1, nsh)
             if "nonce" in kv:
                 res = self._found(kv, uid, name, unit)
             self._save_state()
             return res
+
+    def _shares(self, kv, uid, name, unit):
+        """Periksa share (nonce dengan hash >= target share) dan tambahkan poin ke ronde. Kembalikan jumlah sah."""
+        j = self.jobs.get(kv.get("job", ""))
+        if j is None or uid not in j["units"] or j["prev"] != self.tip():
+            return 0
+        u = j["units"][uid]
+        ext, start = int(kv.get("ext", 0) or 0), int(kv.get("start", 0) or 0)
+        info = u.get("sz", {}).pop(str((ext << 32) + start), None)
+        if not info or not info[0]:
+            return 0
+        sz, count = info
+        ok = 0
+        for tok in kv.get("shares", "").split(",")[:MAX_SHARES]:
+            if not tok.isdigit():
+                continue
+            n = int(tok)
+            key = (j["id"], uid, ext, n)
+            if not (start <= n < start + count) or key in self.round_seen:
+                continue
+            h = disp(sha256d(header(j["prev"], u["merkle"], j["time"] + ext, n)))
+            if zeros_of(h) >= sz:
+                ok += 1
+                self.round_seen.add(key)
+        if ok:
+            pts = ok * 16 ** sz
+            r = self.round.setdefault(uid, {"poin": 0, "share": 0})
+            r["poin"] += pts
+            r["share"] += ok
+            r["nama"] = name
+            unit["shares"] = unit.get("shares", 0) + ok
+            self.rate.append((time.time(), pts))
+        return ok
+
+    def _split(self, height, finder_uid, finder_name, zeros):
+        """Bagi hadiah blok sesuai poin share ronde ini (penemu juga dapat poin blok). Sisa pembulatan ke penemu."""
+        r = self.round.setdefault(finder_uid, {"poin": 0, "share": 0, "nama": finder_name})
+        r["poin"] += 16 ** zeros
+        parts = []
+        for uid, x in self.round.items():
+            unit = self.units.get(uid, {})
+            addr = self.payout(unit)
+            if not wallet.ADDR_RE.match(addr or ""):
+                continue
+            parts.append({"id": uid, "penambang": x.get("nama") or unit.get("name", uid), "alamat": addr,
+                          "share": x.get("share", 0), "poin": x["poin"]})
+        tot = sum(p["poin"] for p in parts)
+        for p in parts:
+            p["koin"] = wallet.REWARD * p["poin"] // tot if tot else 0
+            p["persen"] = round(100.0 * p["poin"] / tot, 1) if tot else 0
+        rest = wallet.REWARD - sum(p["koin"] for p in parts)
+        fp = next((p for p in parts if p["id"] == finder_uid), parts[0] if parts else None)
+        if fp:
+            fp["koin"] += rest
+        parts.sort(key=lambda p: -p["poin"])
+        self.round, self.round_seen = {}, set()
+        return {"jenis": "bagi hadiah", "blok": height, "penemu": finder_name, "total_poin": tot, "pembagian": parts}
 
     def payout(self, unit):
         """Alamat penerima hadiah: alamat yang diatur di node (kalau berbeda dari dompet node sendiri),
@@ -316,8 +422,8 @@ class Pool:
             if addr:
                 led = self.ledger()
                 out["hadiah"] = [{"tinggi": e["tinggi"], "jumlah": e["jumlah"], "penemu": e.get("penemu", ""),
-                                  "jenis": e["jenis"]} for e in led.hist.get(addr, [])
-                                 if e["jenis"] in ("hadiah", "blok offline")][-5:][::-1]
+                                  "jenis": e["jenis"], "blok": e.get("blok", e["tinggi"])} for e in led.hist.get(addr, [])
+                                 if e["jenis"] in ("hadiah", "blok offline", "bagi hadiah")][-5:][::-1]
             return out
 
     def set_utama(self, addr):
@@ -376,6 +482,12 @@ class Pool:
             f.write(json.dumps(blk, ensure_ascii=False) + "\n")
         used = {d["uid"] for d in u["data"] if "uid" in d}
         self.pending = [d for d in self.pending if d["uid"] not in used]
+        if cb.get("dibagi"):
+            split = self._split(blk["height"], uid, cb["penambang"], j["zeros"])
+            self.uid += 1
+            split["uid"] = "%d-%d" % (int(time.time() * 1000), self.uid)
+            self.pending.insert(0, split)     # pembagian hadiah masuk paling depan di blok berikutnya
+            self.rate.append((time.time(), 16 ** j["zeros"]))
         self._save_pending()
         unit["blocks"] += 1
         for x in self.units.values():
@@ -628,12 +740,47 @@ blok lama tetap memakai nama saat ditemukan. Unit yang dikeluarkan menghentikan 
 %s<p><a href=/pool>Kembali ke halaman mining</a></p>""" % ("".join(cards) or "<p>Belum ada node.</p>")
         return _page("Kelola node", body)
 
-    def set_zeros(self, z):
+    def set_zeros(self, z, auto=None, minutes=None):
         with self.lock:
-            if 1 <= z <= 10:
+            if auto is not None:
+                self.auto = auto
+                self._rt_at = 0
+            if minutes is not None and 0.5 <= minutes <= 120:
+                self.block_min = minutes
+                self._rt_at = 0
+            if 1 <= z <= 10 and not self.auto:
                 self.zeros = z
-                self.job = None
-                self._save_state()
+            self.job = None
+            self._save_state()
+
+    def reset_chain(self):
+        """Mulai rantai baru: rantai lama + data menunggu + log ditolak diarsipkan ke ~/esp32-chain/arsip/<waktu>/.
+        Akun dompet, kunci, node (nama, kunci terdaftar) tetap; saldo mulai dari nol karena dihitung dari rantai."""
+        import shutil
+        with self.lock:
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            dst = os.path.join(DIR, "arsip", "rantai-" + stamp)
+            os.makedirs(dst, exist_ok=True)
+            for f in (CHAIN, PENDING, TXLOG, STATE):
+                if os.path.exists(f):
+                    shutil.copy2(f, dst)
+            n = len(self.chain)
+            if os.path.exists(CHAIN):
+                os.remove(CHAIN)
+            self.chain, self.pending, self.jobs, self.job = [], [], {}, None
+            self.round, self.round_seen, self.rate = {}, set(), []
+            self.offline_seen, self.rejected, self.tries_since = set(), [], 0
+            self._ledger, self._valid_cache = None, (None,)
+            for u in self.units.values():
+                for k in ("tries", "blocks", "stale", "offline", "bestz", "shares", "tries_at_block"):
+                    u[k] = 0
+                u["best"] = ""
+            if os.path.exists(TXLOG):
+                os.remove(TXLOG)
+            self._save_pending()
+            self._save_state()
+        print("Pool: RANTAI BARU dimulai; %d blok lama diarsipkan di %s" % (n, dst), flush=True)
+        return dst, n
 
     # ---------- unduhan ----------
     def chain_json(self):
@@ -729,12 +876,21 @@ blok lama tetap memakai nama saat ditemukan. Unit yang dikeluarkan menghentikan 
             % (b["height"], b["hash"][:20], esc(b["penambang"]), len(b["data"]) - 1, esc(t12(b["time"])))
             for b in recent) or "<tr><td colspan=5>Belum ada blok</td></tr>"
         opts = "".join("<option%s>%d</option>" % (" selected" if z == zeros else "", z) for z in range(1, 11))
+        with self.lock:
+            rnd = sorted(self.round.items(), key=lambda kv: -kv[1]["poin"])
+            rtot = sum(x["poin"] for _, x in rnd)
+            hs_est, hs_src = self.est_hashrate()
+            auto, bmin = self.auto, self.block_min
+        rrows = "".join("<tr><td>%s</td><td>%s</td><td>%s</td><td>%.1f%%</td><td>&asymp; %d koin</td></tr>"
+                        % (esc(x.get("nama", uid)), _grp(x["share"]), _grp(x["poin"]), 100.0 * x["poin"] / rtot,
+                           wallet.REWARD * x["poin"] // rtot) for uid, x in rnd) \
+            or "<tr><td colspan=5>Belum ada share di ronde ini (butuh firmware v2.7.0 dan target minimal 2 nol)</td></tr>"
         body = """<h1>&#9935;&#65039; Mining bersama</h1>
 <div class=grid>
 <div class=box><b>%.1f kH/s</b><small>kecepatan total</small></div>
 <div class=box><b>%d</b><small>unit aktif</small></div>
 <div class=box><b>#%d</b><small>blok yang dicari</small></div>
-<div class=box><b>%d nol</b><small>target</small></div>
+<div class=box><b>%d nol</b><small>target%s</small></div>
 <div class=box><b>%s</b><small>perkiraan per blok</small></div>
 <div class=box><b>%s</b><small>percobaan blok ini</small></div>
 </div>
@@ -742,14 +898,22 @@ blok lama tetap memakai nama saat ditemukan. Unit yang dikeluarkan menghentikan 
 %s
 <h2>Unit <small><a href=/pool/node>kelola node</a></small></h2><table><tr><th>Unit</th><th>Kecepatan</th><th>Percobaan</th><th>Nol terbaik</th><th>Blok</th><th>Basi / offline</th><th>Lapor</th></tr>%s</table>
 <h2>Blok terbaru</h2><table><tr><th>Tinggi</th><th>Hash</th><th>Penambang</th><th>Data</th><th>Waktu</th></tr>%s</table>
-<form method=post action=/pool/config><p>Target nol: <select name=zeros>%s</select> <button>Simpan</button>
-<small>Setiap tambah 1 nol = 16x lebih lama.</small></p></form>
+<h2>&#129513; Share ronde ini</h2><p><small>Hadiah %d koin per blok dibagi ke semua unit sesuai poin share (bukti kerja
+yang dicek Pi) sejak blok terakhir. Penemu blok juga mendapat poin blok + sisa pembulatan. Pembagian dicatat di blok berikutnya.</small></p>
+<table><tr><th>Unit</th><th>Share</th><th>Poin</th><th>Bagian</th><th>Perkiraan</th></tr>%s</table>
+<h2>&#9881;&#65039; Kesulitan</h2><form method=post action=/pool/config>
+<p><label><input type=checkbox name=otomatis value=1 %s> Otomatis</label>: satu blok kira-kira tiap
+<input name=menit type=number step=0.5 min=0.5 max=120 value=%s style="width:80px"> menit (target %d-%d nol;
+perkiraan kecepatan dari %s: %.1f kH/s)</p>
+<p>Manual: target nol <select name=zeros>%s</select> <small>(dipakai kalau Otomatis tidak dicentang; tiap tambah 1 nol = 16x lebih lama)</small></p>
+<button>Simpan</button></form>
 <p>Unduh: <a href=/chain.json>rantai (JSON)</a> &middot; <a href=/chain.csv>rantai (CSV)</a> &middot; <a href=/pool/units.csv>statistik unit (CSV)</a> &middot; <a href=/wallet>dompet koin</a></p>""" % (
-            total / 1000, len(active), height, zeros, eta, _grp(since),
+            total / 1000, len(active), height, zeros, " (otomatis)" if self.auto else "", eta, _grp(since),
             ("<div class=warn>&#9888;&#65039; Target %d nol sangat rendah: blok ditemukan hampir tiap detik dan rantai cepat "
              "membesar (sekitar 1 KB per blok, %s blok sekarang). Bagus untuk mencoba; untuk dipakai lama pakai 5-7 nol.</div>"
              % (zeros, _grp(height - 1))) if zeros <= 3 else "", npend,
-            ("#%s, %d data" % (j["id"], len(j["data"]))) if j else "belum dibuat", self._score_html(), rows, blks, opts)
+            ("#%s, %d data" % (j["id"], len(j["data"]))) if j else "belum dibuat", self._score_html(), rows, blks,
+            wallet.REWARD, rrows, "checked" if auto else "", ("%g" % bmin), AUTO_MIN, AUTO_MAX, hs_src, hs_est / 1000, opts)
         return _page("Mining bersama", body, refresh=5)
 
     def chain_page(self, uji=None, apa="data", hal=1):
@@ -834,12 +998,17 @@ blok # <input name=uji type=number min=1 max=%s value=1 style="width:90px"> <but
 def _item_text(d):
     j = d.get("jenis", "")
     if j == "hadiah":
-        return "Hadiah penemu: %s (ID %s%s%s)%s" % (d.get("penambang", ""), d.get("id", ""),
+        return "Hadiah penemu: %s (ID %s%s%s)%s%s" % (d.get("penambang", ""), d.get("id", ""),
                                                      ", hotspot " + d["hotspot"] if d.get("hotspot") else "",
                                                      ", fw " + d["firmware"] if d.get("firmware") else "",
-                                                     " +%d koin ke %s" % (d["koin"], d["alamat"]) if d.get("alamat") else "")
+                                                     " +%d koin ke %s" % (d["koin"], d["alamat"]) if d.get("alamat") and not d.get("dibagi") else "",
+                                                     " (%d koin dibagi ke penyumbang share di blok berikutnya)" % d.get("koin", 0) if d.get("dibagi") else "")
     if j == "hasil tugas":
         return "Hasil tugas %s dari %s (%s): %s" % (d.get("tugas", ""), d.get("unit", ""), d.get("waktu", ""), d.get("hasil", ""))
+    if j == "bagi hadiah":
+        return "Pembagian hadiah blok #%s (penemu %s): %s" % (d.get("blok"), d.get("penemu", ""), ", ".join(
+            "%s %s koin (%s share, %s%%)" % (p.get("penambang", ""), p.get("koin", 0), p.get("share", 0), p.get("persen", 0))
+            for p in d.get("pembagian", [])) or "tidak ada penerima")
     if j == "transfer":
         return "Transfer %s koin: %s -> %s (nonce %d%s) txid %s" % (_grp(d.get("jumlah", 0)), d.get("dari", ""), d.get("ke", ""),
                                                                  d.get("nonce", 0), ", \"%s\"" % d["catatan"] if d.get("catatan") else "",

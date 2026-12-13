@@ -3,6 +3,12 @@
 Setiap versi diterbitkan ke server update di Pi dengan `tools/ota_publish.sh`. Nomor lengkapnya `BASE_VERSION+hash git`.
 Semua versi diuji dulu di satu unit sebelum dipasang ke unit lain.
 
+## v2.7 — Kesulitan otomatis + hadiah dibagi sesuai kerja (14 Des 2026)
+
+| Versi | Commit | Perubahan |
+|---|---|---|
+| 2.7.0 | tag `v2.7.0` | Unit mengirim **share** (nonce dengan target lebih mudah, maks 32 per potongan kerja); Pi memeriksa ulang setiap share. Hadiah 50 koin per blok **dibagi ke semua unit sesuai share** lewat catatan `bagi hadiah` di blok berikutnya (penemu dapat bagian terbesar). **Kesulitan otomatis** di Pi (target menit per blok, 3–10 nol). Pemilik bisa **mulai rantai baru** dari `/dompet/saya` (rantai lama diarsipkan di `~/esp32-chain/arsip/`). Panel: jumlah share terkirim, label riwayat dompet "bagian hadiah"/"temuan blok". |
+
 ## v2.6 — Dompet koin, node, mode khusus mining (14 Des 2026)
 
 | Versi | Commit | Perubahan |

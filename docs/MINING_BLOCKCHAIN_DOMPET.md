@@ -25,7 +25,7 @@ ESP32 selalu menyambung keluar ke Pi (pull), jadi unit di belakang NAT rantai re
   Semua angka little-endian. Hash ditulis terbalik (byte terakhir di depan).
 - "Merkle" di sini adalah SHA-256 ganda dari JSON data blok (`sort_keys`, pemisah `,` dan `:`, UTF-8). Ini bukan pohon
   merkle sungguhan, supaya mudah dicek.
-- Blok sah kalau hash diawali minimal *target* digit hex nol. Target diatur di halaman `/pool` (bawaan 6, rentang 1–10).
+- Blok sah kalau hash diawali minimal *target* digit hex nol. Target diatur otomatis atau manual di halaman `/pool` (rentang 1–10, otomatis 3–10).
   Target 1–3 cocok untuk mencoba, tapi blok muncul hampir tiap detik dan rantai cepat membesar (sekitar 1 KB per blok).
   Untuk dipakai lama, pakai 5–7.
 - Data pertama selalu **catatan hadiah**: nama penemu, ID (MAC), hotspot, firmware, IP, alamat dompet penerima, dan
@@ -34,6 +34,22 @@ ESP32 selalu menyambung keluar ke Pi (pull), jadi unit di belakang NAT rantai re
   transfer koin (maksimal 20 per blok).
 - Begitu satu unit menemukan blok, tinggi itu ditutup. Unit lain pindah ke blok berikutnya dalam ±5 detik. Kiriman yang
   telat dihitung **basi** dan tidak masuk rantai.
+
+## Kesulitan otomatis dan pembagian hadiah (v2.7)
+
+- **Kesulitan otomatis** (bawaan aktif di rantai baru): tiap menit Pi memperkirakan kecepatan total pool dari share
+  10 menit terakhir (atau dari laporan kH/s unit) lalu memilih target nol supaya satu blok muncul kira-kira tiap
+  *menit per blok* (bawaan 2 menit), dibatasi 3–10 nol. Bisa dimatikan di `/pool` untuk target manual.
+- **Share**: bersama setiap potongan kerja Pi memberi target share yang lebih mudah dari target blok (kira-kira 16 share
+  per potongan). Unit mengirim nonce share (maks 32) di `/pool/submit` (`shares=n1,n2,…`). Pi menghitung ulang setiap
+  hash, menolak nonce di luar rentang potongan itu dan nonce ganda. Poin share = 16^nol_share.
+- **Hadiah dibagi**: catatan hadiah blok memakai `dibagi: true` (50 koin belum dikreditkan). Blok berikutnya diawali
+  catatan `bagi hadiah` yang membagi 50 koin sesuai poin ronde itu; penemu mendapat poin tambahan 16^target dan sisa
+  pembulatan. Pembagian ikut di-hash, dan pemeriksa saldo menolak pembagian yang jumlahnya bukan 50 atau dibagi dua kali.
+  Hadiah blok terakhir baru dibagi saat blok berikutnya ditemukan.
+- **Mulai rantai baru**: pemilik dompet (halaman `/dompet/saya`, ketik `MULAI BARU` + sandi) bisa mengarsipkan rantai ke
+  `~/esp32-chain/arsip/rantai-<waktu>/` (chain.jsonl, pending.json, tx_ditolak.jsonl, pool.json) lalu mulai dari blok #1.
+  Akun dompet, kunci, dan node terdaftar tetap; saldo kembali 0 karena dihitung dari rantai.
 
 ## Pi tidak aktif
 

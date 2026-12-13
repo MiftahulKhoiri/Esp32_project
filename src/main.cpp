@@ -1542,7 +1542,7 @@ const [i,ws]=await Promise.all([fetch(w.pool+'/wallet/'+w.addr+'.json').then(r=>
 $('wsal').textContent=i.saldo.toLocaleString('id-ID')+' koin';$('wav').textContent=i.tersedia!=i.saldo?' (tersedia '+i.tersedia.toLocaleString('id-ID')+')':'';
 const sel=$('wto'),cur=sel.value;sel.innerHTML=ws.filter(x=>x.alamat!=w.addr).map(x=>'<option value="'+x.alamat+'">'+wEsc(x.nama||x.alamat.slice(0,14))+' ('+x.saldo+')</option>').join('')||'<option value="">Belum ada dompet lain</option>';if(cur)sel.value=cur;
 $('whi').innerHTML=(i.riwayat.map(e=>'<div class="wtx"><b class="'+(e.jumlah>0?'wp':'wm')+'">'+(e.jumlah>0?'+':'')+e.jumlah+'</b> '+
-(e.jenis=='hadiah'?'&#127942; hadiah blok':e.jenis=='blok offline'?'&#128225; hadiah blok offline':(e.jenis=='kirim'?'ke ':'dari ')+wEsc(e.nama_lawan||e.lawan.slice(0,14)))+
+(e.jenis=='hadiah'?'&#127942; hadiah blok':e.jenis=='blok offline'?'&#128225; hadiah blok offline':e.jenis=='bagi hadiah'?'&#9935;&#65039; bagian hadiah':e.jenis=='temuan'?'&#127942; temuan blok':(e.jenis=='kirim'?'ke ':'dari ')+wEsc(e.nama_lawan||e.lawan.slice(0,14)))+
 (e.catatan&&e.jenis!='hadiah'&&e.jenis!='blok offline'?' &middot; '+wEsc(e.catatan):'')+'<br><small>'+wEsc(e.status)+(e.waktu_teks?' &middot; '+e.waktu_teks:'')+'</small></div>').join('')||'<small>Belum ada</small>')+
 (i.ditolak.length?'<div class="tkl" style="margin-top:8px">&#128683; Ditolak</div>'+i.ditolak.map(e=>'<div class="wtx"><small>'+wEsc(e.waktu)+'</small><br>'+wEsc(e.alasan)+'</div>').join(''):'')}
 catch(x){$('wst').textContent='Gagal menghubungi Pi: '+x}}
@@ -2557,8 +2557,10 @@ void jobMining(const String &arg) {
 
 struct PoolSt {
   uint64_t tries, rateTries;
-  uint32_t accepted, stale, offFound, offSent, height;
-  int zeros, bestZ, wBestZ, qn;
+  uint32_t accepted, stale, offFound, offSent, height, sharesSent;
+  int zeros, bestZ, wBestZ, qn, shareZ;
+  uint8_t nShares;
+  uint32_t shares[32];  // nonce dengan hash >= target share di potongan kerja ini (bukti ikut bekerja)
   uint8_t best[32], wBest[32], prev[32];
   float khs;
   bool online, kicked, light;
@@ -2730,9 +2732,9 @@ static void poolProgress(bool force) {
   hashHex(ps->best, hex);
   String tr = grp(ps->tries);
   jobSetMsg("Mode: %s\nBlok rantai: #%u, target %d nol\nKecepatan: %.1f kH/s\nPercobaan: %s\n"
-            "Blok diterima Pi: %u (basi %u)\nBlok offline: %u ditemukan, %u terkirim, %d antre\nHash terbaik: %.12s... (%d nol)",
+            "Blok diterima Pi: %u (basi %u)\nShare terkirim: %u\nBlok offline: %u ditemukan, %u terkirim, %d antre\nHash terbaik: %.12s... (%d nol)",
             ps->online ? "Bersama (Pi aktif)" : "Sendiri (Pi tidak aktif)", (unsigned)ps->height, ps->zeros, ps->khs,
-            tr.c_str(), (unsigned)ps->accepted, (unsigned)ps->stale, (unsigned)ps->offFound, (unsigned)ps->offSent, ps->qn,
+            tr.c_str(), (unsigned)ps->accepted, (unsigned)ps->stale, (unsigned)ps->sharesSent, (unsigned)ps->offFound, (unsigned)ps->offSent, ps->qn,
             hex, ps->bestZ < 0 ? 0 : ps->bestZ);
   if (tn - ps->lastLog >= 10000000) {
     ps->lastLog = tn;
@@ -2771,6 +2773,7 @@ static int poolScan(uint8_t *hdr, uint32_t start, uint32_t count, int zeros, int
       memcpy(hOut, h, 32);
       return 1;
     }
+    if (ps->shareZ && z >= ps->shareZ && ps->nShares < 32) ps->shares[ps->nShares++] = n;
     if ((done & 1023) == 0) {
       if (jobCancel) return -1;
       int64_t tn = esp_timer_get_time();
@@ -2809,6 +2812,8 @@ static bool poolGetWork(const String &base, PoolWork &w) {
   w.count = strtoul(kvGet(b, "count").c_str(), nullptr, 10);
   w.height = strtoul(kvGet(b, "height").c_str(), nullptr, 10);
   w.zeros = kvGet(b, "zeros").toInt();
+  ps->shareZ = kvGet(b, "share").toInt();  // 0 = Pi lama / tanpa share
+  ps->nShares = 0;
   return w.count > 0 && w.zeros >= 1 && w.zeros <= 15;
 }
 
@@ -2818,6 +2823,14 @@ static String poolSubmit(const String &base, const PoolWork &w, uint32_t tries, 
   String body = "id=" + myId + "\nname=" + hostName() + "\njob=" + w.job + "\next=" + String(w.ext) + "\nstart=" +
                 String(w.start) + "\ntries=" + String(tries) + "\nms=" + String(ms) + "\nbestz=" +
                 String(ps->wBestZ < 0 ? 0 : ps->wBestZ) + "\nbest=" + hex;
+  if (ps->nShares) {  // share: Pi memeriksa ulang setiap nonce, lalu membagi hadiah blok sesuai kerja
+    body += "\nshares=";
+    for (int i = 0; i < ps->nShares; i++) {
+      if (i) body += ",";
+      body += String(ps->shares[i]);
+    }
+    ps->sharesSent += ps->nShares;
+  }
   if (found) {
     // Tanda tangan dompet unit: Pi memastikan kiriman benar dari unit ini (ID tidak bisa dipalsukan orang lain)
     String pay = payAddr();
@@ -2970,6 +2983,7 @@ void jobPool(const String &arg) {
       Log.printf("[POOL] Blok offline baru, target %d nol\n", st.zeros);
     }
     uint32_t nonce = 0, done = 0;
+    st.shareZ = 0;  // mode sendiri: tidak ada share
     int r = poolScan(offHdr, offNonce, 0xffffffffu - offNonce, st.zeros, esp_timer_get_time() + 30000000, sh, nonce, done, h);
     offNonce += done;
     if (r == 1) {
@@ -3019,7 +3033,8 @@ const JobDef JOBS[] = {
      "menemukan hash dengan cukup nol menutup blok itu dan semua unit pindah ke blok berikutnya (kiriman telat = basi). "
      "Blok berisi data nyata (hasil tugas yang dikirim ke Pi, catatan) dan disimpan permanen di Pi. Kalau Pi mati, unit "
      "menambang sendiri dan menyimpan blok yang ditemukan (maks 5, tahan restart), lalu mengirimnya saat Pi aktif lagi. "
-     "Hadiah 50 koin ke dompet unit penemu (25 untuk blok offline). Target nol diatur di halaman /pool di Pi. "
+     "Hadiah 50 koin per blok dibagi ke semua unit sesuai kerja (share) yang dikirim selama blok itu dicari; penemu "
+     "mendapat bagian terbesar (25 koin untuk blok offline). Target nol diatur otomatis atau di halaman /pool di Pi. "
      "Parameter: [ringan][,detik], kosong = sampai dihentikan; ringan = beri jeda lebih banyak untuk repeater. Mis. 600, ringan, ringan,600.",
      "", jobPool},
     {"latency", "Latensi internet",

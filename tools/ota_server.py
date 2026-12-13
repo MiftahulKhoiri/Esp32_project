@@ -256,7 +256,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._send(303, "", txt, {"Location": "/pool/node"})
             if path == "/pool/config":
                 try:
-                    POOL.set_zeros(int(form.get("zeros", "0")))
+                    POOL.set_zeros(int(form.get("zeros", "0") or 0), form.get("otomatis") == "1",
+                                   float(form.get("menit", "") or POOL.block_min))
                 except ValueError:
                     pass
                 return self._send(303, "", txt, {"Location": "/pool"})

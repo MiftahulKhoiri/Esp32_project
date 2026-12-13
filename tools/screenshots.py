@@ -33,7 +33,7 @@ HASH = "000005b71c6ba823fd1f64cfdc8faf30fd19b76e6e0a1b2c3d4e5f6a7b8c9d0e"
 MOCK = r"""<script>
 const _now=Math.floor(Date.now()/1000),S=window.__S||{};
 const LOG=['[10:36:26 PM] [NTP] Jam tersinkron','[10:36:27 PM] [STA] Terhubung ke sumber 1 "Ap", IP 192.168.43.20, kanal 6, RSSI -52',
-'[10:36:27 PM] [AP] NAPT aktif','[10:38:02 PM] [AP] Klien masuk','[10:40:00 PM] [MINING] Simulasi mulai: target 5 digit nol (rata-rata 1048576 percobaan per blok)',
+'[10:36:27 PM] [AP] NAPT aktif','[10:38:02 PM] [AP] Klien masuk','[10:40:00 PM] [MINING] Mining demo mulai (hasil tidak masuk dompet): target 5 digit nol (rata-rata 1048576 percobaan per blok)',
 '[10:40:00 PM] [MINING] Perkiraan waktu per blok: sekitar 2 menit (pada 10 kH/s)','[10:40:00 PM] [MINING] Blok #1: merkle 3fa9c1d2e4b5a6f7..., mulai mencari nonce',
 '[10:40:04 PM] [MINING] Hash terbaik baru: 4 nol (nonce 41.233)','[10:40:04 PM] [MINING]   0000a3f1c2d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0',
 '[10:40:10 PM] [MINING] Blok #1: 101.376 percobaan, 10.1 kH/s, terbaik 4/5 nol','[10:40:20 PM] [MINING] Blok #1: 202.752 percobaan, 10.1 kH/s, terbaik 4/5 nol',
@@ -52,14 +52,14 @@ if(u.startsWith(PI+'/wallet/'))return R({alamat:ME,nama:'repeater1',saldo:135,te
 {jenis:'hadiah',jumlah:50,lawan:'',nama_lawan:'',catatan:'hadiah blok',status:'masuk blok #7',waktu_teks:'2026-12-14 12:39:52 AM'},
 {jenis:'terima',jumlah:5,lawan:WS[1].alamat,nama_lawan:'repeater2',catatan:'kembalian',status:'masuk blok #6',waktu_teks:'2026-12-14 12:35:12 AM'},
 {jenis:'kirim',jumlah:-20,lawan:WS[1].alamat,nama_lawan:'repeater2',catatan:'',status:'masuk blok #5',waktu_teks:'2026-12-14 12:31:40 AM'}]});
-if(u.startsWith('/live'))return R({t:Date.now(),sta:true,rssi:-52,cl:3,cnt:true,rx:1,tx:1,heap:150000,temp:52.3,now:_now,inet:true,wd:true,mx:8,job:S.run?'Simulasi mining (edukasi)':''});
+if(u.startsWith('/live'))return R({t:Date.now(),sta:true,rssi:-52,cl:3,cnt:true,rx:1,tx:1,heap:150000,temp:52.3,now:_now,inet:true,wd:true,mx:8,job:S.run?'Mining demo':''});
 if(u.startsWith('/status'))return R({sta:true,sta_ssid:'Ap',src:1,rssi:-52,sta_ip:'192.168.43.20',gw:'192.168.43.1',dns:'192.168.43.1',ch:6,chain:'',ap_ssid:'ESP32_Repeater1',ap_ip:'10.10.10.1',clients:3,max_cli:8,napt:true,wd_int:30,inet:true,inet_chk:5,inet_ok:5,wd_act:'-',wd_age:-1,up:93784,reset:'listrik nyala',heap:151200,heap_min:118400,temp:52.3,temp_approx:true,tx:78,fw:'2.4.7+3cd3153',build:'2026-12-13 11:28 PM',part:'app1',chip:'ESP32-D0WD-V3',host:'repeater1',id:'28:05:A5:34:E8:98',
 cl:[{m:'A4:5E:60:11:22:33',i:'10.10.10.2',r:-41},{m:'3C:22:FB:44:55:66',i:'10.10.10.3',r:-58},{m:'D8:3A:DD:77:88:99',i:'10.10.10.4',r:-63}],upd_url:'http://192.168.43.10:8070',upd_via:'mDNS',pull_msg:'Sudah versi terbaru',pull_st:'idle',pull_age:600,pull_pct:0,env:'esp32',fl_total:4194304,fw_size:1353264,slot:1966080,nvs_used:41,nvs_total:630});
 if(u.startsWith('/log'))return R(lg++?'':LOG);
-if(u.startsWith('/task'))return R({run:!!S.run,name:'Simulasi mining (edukasi)',ms:S.run?47000:31500,pct:S.run?33:100,
+if(u.startsWith('/task'))return R({run:!!S.run,name:'Mining demo',ms:S.run?47000:31500,pct:S.run?33:100,
 msg:S.run?'Blok: #2\nPercobaan: 352.256 (perkiraan 1.048.576)\nKecepatan: 10.1 kH/s\nHash terbaik: 0000a1b2c3d4... (4 dari 5 nol)':RES,
-list:[{id:'mining',label:'Simulasi mining (edukasi)',desc:'Meniru proof-of-work Bitcoin.',def:'5'},{id:'latency',label:'Latensi internet',desc:'Ping beberapa server.',def:'5'},{id:'speed',label:'Tes kecepatan unduh',desc:'Unduh 1 MB.',def:'pi'}],
-hist:[{t:_now-120,name:'Simulasi mining (edukasi)',arg:'5',msg:RES},{t:_now-1800,name:'Latensi internet',arg:'5',msg:'Rata-rata: 38 ms\nTerendah: 31 ms\nTertinggi: 52 ms\nGagal: 0 dari 5'}],
+list:[{id:'mining',label:'Mining demo',desc:'Demo: hasil tidak masuk rantai dan dompet. Meniru proof-of-work Bitcoin.',def:'5'},{id:'latency',label:'Latensi internet',desc:'Ping beberapa server.',def:'5'},{id:'speed',label:'Tes kecepatan unduh',desc:'Unduh 1 MB.',def:'pi'}],
+hist:[{t:_now-120,name:'Mining demo',arg:'5',msg:RES},{t:_now-1800,name:'Latensi internet',arg:'5',msg:'Rata-rata: 38 ms\nTerendah: 31 ms\nTertinggi: 52 ms\nGagal: 0 dari 5'}],
 send:'',pi:'http://192.168.43.10:8070'});
 return R({})};
 </script>""".replace("%HASH%", HASH)

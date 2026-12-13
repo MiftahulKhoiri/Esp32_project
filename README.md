@@ -13,7 +13,7 @@ Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.6.0 d
 <td align="center"><img src="docs/screenshots/1_dashboard_gelap.jpg" width="200"><br>🏠 Dashboard (tugas berjalan)</td>
 <td align="center"><img src="docs/screenshots/2_dashboard_terang.jpg" width="200"><br>🏠 Dashboard, tema terang</td>
 <td align="center"><img src="docs/screenshots/3_pantau.jpg" width="200"><br>📊 Pantau: status jaringan</td>
-<td align="center"><img src="docs/screenshots/4_alat_mining.jpg" width="200"><br>🧮 Alat: log realtime + simulasi mining</td>
+<td align="center"><img src="docs/screenshots/4_alat_mining.jpg" width="200"><br>🧮 Alat: log realtime + mining demo</td>
 </tr>
 <tr>
 <td align="center"><img src="docs/screenshots/5_riwayat.jpg" width="200"><br>📋 Riwayat hasil tugas</td>
@@ -41,7 +41,7 @@ Panel dibuka dari browser HP (tanpa aplikasi). Contoh tampilan firmware v2.6.0 d
 - **Panel web** dengan Basic Auth dan token CSRF. Password bawaan wajib diganti saat login pertama. Tampilan HP punya 5 tab bawah:
   - 🏠 **Dashboard**: jam digital 7 segmen, tanggal, sinyal, status koneksi, jumlah klien, dan penanda tugas aktif.
   - 📊 **Pantau**: status jaringan, daftar klien, dan grafik realtime.
-  - 🧮 **Alat**: log realtime berwarna, tugas (simulasi mining edukasi, latensi, tes kecepatan), dan riwayat hasil.
+  - 🧮 **Alat**: log realtime berwarna, tugas (mining demo — latihan, hasil tidak masuk dompet; mining bersama; latensi; tes kecepatan), dan riwayat hasil.
   - ⚙️ **Pengaturan**: WiFi sumber, hotspot, watchdog, server update, keamanan, dan tema terang/gelap.
   - 🛠️ **Sistem**: informasi unit, update dari server, unggah firmware manual, restart, dan reset pabrik.
 - **OTA aman**:

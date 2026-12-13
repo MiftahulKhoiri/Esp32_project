@@ -57,6 +57,11 @@ def read_results():
     return rows[1:] if rows and rows[0] == HEADER else rows
 
 
+def is_demo(task):
+    t = str(task).lower()
+    return "demo" in t or "simulasi mining" in t
+
+
 def append_results(ip, rows):
     os.makedirs(os.path.dirname(RESULTS), exist_ok=True)
     now = datetime.datetime.now().strftime("%Y-%m-%d %I:%M:%S %p")
@@ -68,7 +73,9 @@ def append_results(ip, rows):
                 w.writerow(HEADER)
             for r in rows:
                 w.writerow([now, ip] + [str(x)[:300] for x in r[:7]])
-    for r in rows:  # ikut dicatat di blok berikutnya
+    for r in rows:  # ikut dicatat di blok berikutnya (kecuali mining demo: latihan, tidak masuk rantai)
+        if is_demo(r[4]):
+            continue
         POOL.add_pending({"jenis": "hasil tugas", "unit": str(r[0])[:40], "tugas": str(r[4])[:48],
                           "waktu": str(r[3])[:32], "hasil": str(r[6])[:200]})
 

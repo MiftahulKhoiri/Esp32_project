@@ -7,6 +7,7 @@ Semua versi diuji dulu di satu unit sebelum dipasang ke unit lain.
 
 | Versi | Commit | Perubahan |
 |---|---|---|
+| 2.7.1 | tag `v2.7.1` | Tugas "Simulasi mining (edukasi)" diganti nama menjadi **Mining demo**: latihan di unit saja, hasil tidak masuk rantai dan tidak masuk dompet (ditulis di keterangan dan hasil tugas). Pi tidak mencatat hasil mining demo yang dikirim lewat "Kirim ke Pi" ke rantai (tetap ada di `/results`). |
 | 2.7.0 | tag `v2.7.0` | Unit mengirim **share** (nonce dengan target lebih mudah, maks 32 per potongan kerja); Pi memeriksa ulang setiap share. Hadiah 50 koin per blok **dibagi ke semua unit sesuai share** lewat catatan `bagi hadiah` di blok berikutnya (penemu dapat bagian terbesar). **Kesulitan otomatis** di Pi (target menit per blok, 3–10 nol). Pemilik bisa **mulai rantai baru** dari `/dompet/saya` (rantai lama diarsipkan di `~/esp32-chain/arsip/`). Panel: jumlah share terkirim, label riwayat dompet "bagian hadiah"/"temuan blok". |
 
 ## v2.6 — Dompet koin, node, mode khusus mining (14 Des 2026)

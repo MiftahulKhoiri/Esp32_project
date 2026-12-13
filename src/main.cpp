@@ -2272,7 +2272,7 @@ void jobSpeed(const String &arg) {
             (unsigned)(got / 1024), sec, got / 1024.0f / sec, got * 8 / 1e6f / sec, part ? " (tidak lengkap)" : "");
 }
 
-// ---------- Simulasi mining (edukasi) ----------
+// ---------- Mining demo (latihan lokal, hasil tidak masuk rantai/dompet) ----------
 // Meniru cara kerja proof-of-work Bitcoin: header blok 80 byte (versi, hash blok sebelumnya, merkle root,
 // waktu, bits, nonce) di-hash SHA-256 dua kali; nonce dinaikkan sampai hash < target. TIDAK tersambung
 // ke jaringan Bitcoin atau pool mana pun; target = jumlah digit hex nol di depan hash (diatur manual).
@@ -2392,7 +2392,7 @@ void jobMining(const String &arg) {
   int64_t tStart = esp_timer_get_time();
   double expect = 1;
   for (int i = 0; i < zeros; i++) expect *= 16;
-  Log.printf("[MINING] Simulasi mulai: target %d digit nol (rata-rata %.0f percobaan per blok)%s%s\n", zeros, expect,
+  Log.printf("[MINING] Mining demo mulai (hasil tidak masuk dompet): target %d digit nol (rata-rata %.0f percobaan per blok)%s%s\n", zeros, expect,
              cont ? ", mode terus" : "", maxSec ? (", batas " + String(maxSec) + " dtk").c_str() : "");
   {
     // Perkiraan waktu kasar pada ~10 kH/s (ESP32 klasik)
@@ -2421,7 +2421,7 @@ void jobMining(const String &arg) {
   while (!jobCancel && !timeUp) {
     // Susun header blok baru
     char data[96];
-    snprintf(data, sizeof(data), "Simulasi blok #%u dari %s", (unsigned)height, hostName().c_str());
+    snprintf(data, sizeof(data), "Blok demo #%u dari %s", (unsigned)height, hostName().c_str());
     uint8_t merkle[32];
     sha256d((const uint8_t *)data, strlen(data), merkle, sh);
     put32(hdr, 0x20000000);  // versi
@@ -2472,7 +2472,7 @@ void jobMining(const String &arg) {
           int pct = (int)(tries * 100.0 / expect);
           jobPct = pct > 99 ? 99 : pct;
           String tr = grp(tries);
-          jobSetMsg("Blok: #%u\nPercobaan: %s (perkiraan %s)\nKecepatan: %.1f kH/s\nHash terbaik: %.12s... (%d dari %d nol)",
+          jobSetMsg("Demo: hasil tidak masuk dompet\nBlok demo: #%u\nPercobaan: %s (perkiraan %s)\nKecepatan: %.1f kH/s\nHash terbaik: %.12s... (%d dari %d nol)",
                     (unsigned)height, tr.c_str(), grp((uint64_t)expect).c_str(), hs / 1000, hex, bestZ < 0 ? 0 : bestZ, zeros);
           if (tn - lastPrint >= 10000000) {
             lastPrint = tn;
@@ -2528,7 +2528,7 @@ void jobMining(const String &arg) {
     m += "Hash hasil: " + String(lastHash) + "\n";
     m += "Kecepatan rata-rata: " + spd + " kH/s";
   } else {
-    m = "\u2705 " + String(blocks) + " blok ditemukan" + (jobCancel ? " (dihentikan)" : timeUp ? " (waktu habis)" : "") + "\n";
+    m = "\u2705 " + String(blocks) + " blok demo ditemukan" + (jobCancel ? " (dihentikan)" : timeUp ? " (waktu habis)" : "") + "\n";
     m += "Target: " + String(tgt) + "\n";
     m += "Total percobaan: " + fmtNum(totalTries) + "\n";
     m += "Total waktu: " + fmtDur(sec) + " (rata-rata " + fmtDur(sec / blocks) + " per blok)\n";
@@ -2539,6 +2539,7 @@ void jobMining(const String &arg) {
            " percobaan, " + fmtDur(recs[k].sec) + "\n";
     m += "Hash terakhir: " + String(lastHash);
   }
+  m += "\nDemo: hasil tidak masuk dompet";
   jobSetMsg("%s", m.c_str());
   Log.printf("[MINING] Hasil:\n%s\n", m.c_str());
   Log.printf("[MINING] Selesai: %u blok, %llu percobaan, %.1f kH/s\n", (unsigned)blocks, (unsigned long long)totalTries, khs);
@@ -3021,8 +3022,9 @@ void jobPool(const String &arg) {
 }
 
 const JobDef JOBS[] = {
-    {"mining", "Simulasi mining (edukasi)",
-     "Meniru proof-of-work Bitcoin: header 80 byte di-hash SHA-256 dua kali, nonce dinaikkan sampai hash diawali "
+    {"mining", "Mining demo",
+     "Demo / latihan di unit ini saja: hasil TIDAK masuk rantai Pi dan TIDAK masuk dompet (tidak ada koin). "
+     "Untuk mining yang menghasilkan koin pakai Mining bersama (Pi). Meniru proof-of-work Bitcoin: header 80 byte di-hash SHA-256 dua kali, nonce dinaikkan sampai hash diawali "
      "sejumlah digit nol (target manual). Tidak tersambung ke jaringan Bitcoin. Parameter: nol[,terus][,detik], "
      "mis. 5 (satu blok), 5,terus (blok demi blok), 6,terus,600 (berhenti setelah 600 detik). Nol 1-15. Perkiraan waktu "
      "per blok pada ~10 kH/s: 5 nol 2 menit, 6 nol 28 menit, 7 nol 7,5 jam, 8 nol 5 hari, 9 nol 2,5 bulan, 10 nol 3,5 tahun, "

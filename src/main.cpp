@@ -1165,6 +1165,19 @@ void updateLed() {
   ".lt .card>small.hint,.lt .card>div>small.hint{background:#f1f5f9}" \
   ".tsel button{margin-right:8px}.tsel button.on{outline:2px solid #60a5fa}" \
   ".dt .off{opacity:.07}.lt .dt .off{opacity:.025}" \
+  "#lg{background:#020617;color:#e2e8f0;font-size:.8em;height:300px;overflow:auto;padding:6px 8px;border-radius:8px;margin:8px 0 0;line-height:1.4}" \
+  ".ll{padding:3px 0;border-bottom:1px solid #ffffff0f;overflow-wrap:anywhere}.ll i{font-style:normal;color:#64748b;font-size:.85em;margin-right:6px}" \
+  ".lb{display:inline-block;font-size:.75em;font-weight:700;padding:0 5px;border-radius:4px;margin-right:6px;background:#334155;color:#e2e8f0}" \
+  ".lb.MINING{background:#92400e;color:#fde68a}.lb.STA{background:#075985;color:#bae6fd}.lb.AP{background:#5b21b6;color:#ddd6fe}" \
+  ".lb.OTA,.lb.UPD{background:#9d174d;color:#fbcfe8}.lb.NTP{background:#115e59;color:#99f6e4}.lb.WEB{background:#1e40af;color:#bfdbfe}" \
+  ".lb.WD{background:#991b1b;color:#fecaca}.lb.TASK,.lb.SPEED,.lb.LAT{background:#3f6212;color:#d9f99d}" \
+  ".ll.ok{color:#4ade80;font-weight:700}.ll.hi{color:#fde68a}.ll.hx{font-family:monospace;color:#94a3b8;font-size:.9em}" \
+  "#lgst{display:none;background:#78350f33;border:1px solid #b45309;border-radius:8px;padding:8px 10px;margin-top:8px;font-size:.85em}" \
+  "#lgst.on{display:block}#lgst b{color:#fbbf24}#lgst table td{padding:1px 0;font-size:.95em}.lt #lgst b{color:#b45309}" \
+  ".djob{display:none;margin:22px auto 0;width:max-content;max-width:90%;padding:7px 14px;border-radius:20px;background:#78350f55;" \
+  "border:1px solid #b45309;color:#fde68a;font-size:.9em;cursor:pointer}.djob.on{display:block}.lt .djob{background:#fef3c7;color:#92400e}" \
+  ".pdot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#f59e0b;margin-right:7px;animation:pls 1.2s infinite}" \
+  "@keyframes pls{0%{box-shadow:0 0 0 0 #f59e0bcc}70%{box-shadow:0 0 0 8px #f59e0b00}100%{box-shadow:0 0 0 0 #f59e0b00}}" \
   "#mdl{position:fixed;inset:0;z-index:50;background:#020617b3;display:none;align-items:center;justify-content:center;padding:20px}" \
   "#mdl.on{display:flex}.mb{background:#1e293b;border-radius:16px;padding:22px 20px 18px;width:100%;max-width:340px;text-align:center;" \
   "box-shadow:0 10px 40px #0008;animation:mpop .16s ease-out}@keyframes mpop{from{transform:scale(.9);opacity:0}}" \
@@ -1176,7 +1189,7 @@ const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta ch
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>ESP32 Repeater</title><style>%STYLE%</style></head><body><main>
 <div id="top"><div class="hd"><h2 id="tabt" class="tabt"></h2></div></div>
 <div id="dash"><div class="dsb"><svg id="dbars" viewBox="0 0 22 16" width="22" height="16"><rect x="0" y="12" width="4" height="4" rx="1"/><rect x="6" y="8" width="4" height="8" rx="1"/><rect x="12" y="4" width="4" height="12" rx="1"/><rect x="18" y="0" width="4" height="16" rx="1"/></svg><span id="dnet"><i class="dot r"></i>...</span><span id="dcl">&#128101; -</span></div>
-<div class="dclk"><div class="dt" id="dtime">--:--</div><div class="dd" id="ddate">Menunggu jam...</div></div></div>
+<div class="dclk"><div class="dt" id="dtime">--:--</div><div class="dd" id="ddate">Menunggu jam...</div><div class="djob" id="djob" onclick="tab('alat')"></div></div></div>
 <details class="card" id="d_st"><summary>🩺 Status</summary><table id="st"><tr><td>Memuat...</td></tr></table></details>
 <details class="card" id="d_cl"><summary>📱 Klien hotspot</summary><table id="cl" class="cl"><tr><td>Memuat...</td></tr></table></details>
 <details class="card" id="d_lv"><summary>📈 Grafik realtime</summary>
@@ -1186,7 +1199,7 @@ const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta ch
 </details>
 <details class="card" id="d_log"><summary>📜 Log realtime</summary>
 <small>Pesan yang sama dengan Serial monitor (USB), tanpa kabel. ESP32 menyimpan sekitar 4 KB pesan terakhir.</small>
-<pre id="lg"></pre>
+<div id="lgst"></div><div id="lg"></div>
 <label><input type="checkbox" id="las" checked>Gulir otomatis ke pesan terbaru</label>
 <button type="button" class="sec" onclick="$('lg').textContent='';toast('Tampilan log dibersihkan')">Bersihkan tampilan</button></details>
 <details class="card" id="d_tk"><summary>🧮 Tugas</summary>
@@ -1332,7 +1345,8 @@ const sigC=r=>r>-67?'g':r>-78?'y':'r';
 const sbTick=once(async()=>{const j=await(await fetch('/live')).json();tOff=j.now?j.now*1000-Date.now():null;
 const nb=!j.sta?0:j.rssi>-55?4:j.rssi>-67?3:j.rssi>-78?2:1;const bc={g:'#22c55e',y:'#eab308',r:'#ef4444'}[j.sta?sigC(j.rssi):'r'];
 [...$('dbars').children].forEach((b,k)=>b.setAttribute('fill',k<nb?bc:'#64748b55'));const up=j.sta&&(j.inet||!j.wd);
-$('dnet').innerHTML='<i class="dot '+(up?'g':'r')+'"></i>'+(up?'Aktif':'Putus');$('dcl').innerHTML='&#128101; '+j.cl+' klien'});
+$('dnet').innerHTML='<i class="dot '+(up?'g':'r')+'"></i>'+(up?'Aktif':'Putus');$('dcl').innerHTML='&#128101; '+j.cl+' klien';const jb=$('djob');jb.classList.toggle('on',!!j.job);
+if(j.job)jb.innerHTML='<span class="pdot"></span>'+(/mining/i.test(j.job)?'\u26CF\uFE0F ':'\u2699\uFE0F ')+e(j.job)+' berjalan &rsaquo;'});
 // Jam digital 7 segmen: digambar sebagai SVG, tidak butuh font dari internet
 const SG=[0x3f,6,0x5b,0x4f,0x66,0x6d,0x7d,7,0x7f,0x6f];
 function seg7(t){const H=(x,y)=>(x+7)+','+y+' '+(x+12)+','+(y-5)+' '+(x+48)+','+(y-5)+' '+(x+53)+','+y+' '+(x+48)+','+(y+5)+' '+(x+12)+','+(y+5),
@@ -1392,16 +1406,24 @@ chart('c_temp','Suhu chip','°C',[{v:LV.temp,c:'#fb923c',n:''}],1)});
 setInterval(lvTick,1000);
 // Log realtime
 let lgPos=0;
+// Log: tiap baris dipecah jadi jam (redup), label berwarna, dan pesan
+let lgRest='';function lgLine(l){if(!l.trim())return null;const d=document.createElement('div');d.className='ll';
+const m=l.match(/^\[([^\]]*(?:AM|PM|s))\] ?(?:\[([A-Z]+)\] ?)?(.*)$/);let tm='',tag='',msg=l;if(m){tm=m[1];tag=m[2]||'';msg=m[3]}
+if(/DITEMUKAN/.test(msg))d.classList.add('ok');else if(/terbaik baru/.test(msg))d.classList.add('hi');else if(/^ +[0-9a-f]{64}$/.test(msg))d.classList.add('hx');
+d.innerHTML=(tm?'<i>'+e(tm)+'</i>':'')+(tag?'<span class="lb '+tag+'">'+tag+'</span>':'')+e(msg.trim());return d}
 const lgTick=once(async()=>{if(!D('d_log'))return;const r=await fetch('/log?from='+lgPos);let t=await r.text();
-lgPos=+r.headers.get('X-Next')||0;const p=$('lg');if(r.headers.get('X-Cut')=='1'&&p.textContent)t='\n[... sebagian log terlewat ...]\n'+t;
-if(t){p.textContent=(p.textContent+t).slice(-30000);if($('las').checked)p.scrollTop=p.scrollHeight}});
+lgPos=+r.headers.get('X-Next')||0;const p=$('lg');if(r.headers.get('X-Cut')=='1'&&p.childElementCount)t='\n[... sebagian log terlewat ...]\n'+t;
+if(!t)return;const L=(lgRest+t).split('\n');lgRest=L.pop();L.forEach(l=>{const d=lgLine(l);if(d)p.appendChild(d)});
+while(p.childElementCount>400)p.firstChild.remove();if($('las').checked)p.scrollTop=p.scrollHeight});
 setInterval(lgTick,1000);
 // Tugas
 let TK=[],TH=[];
 function tkInfo(){const t=TK.find(t=>t.id==$('tk').value);if(!t)return;$('tkd').innerHTML='<small class="hint">'+e(t.desc)+'</small>';$('ta').value=t.def}
 function tkShow(j){if(!TK.length&&j.list){TK=j.list;$('tk').innerHTML=TK.map(t=>'<option value="'+e(t.id)+'">'+e(t.label)+'</option>').join('');tkInfo()}
 $('ts').innerHTML=j.run?'<span class=warn>Berjalan: '+e(j.name)+'</span> <small>'+(j.ms/1000).toFixed(1)+' dtk</small>':j.name?'Selesai: '+e(j.name)+' <small>('+(j.ms/1000).toFixed(1)+' dtk)</small>':'Belum ada tugas';
-$('tp').value=j.pct;$('tr').textContent=j.msg||'-';$('tr').style.whiteSpace='pre-line';$('tb').disabled=j.run;$('tsb').disabled=!j.run;
+$('tp').value=j.pct;$('tr').textContent=j.msg||'-';const g=$('lgst');g.classList.toggle('on',!!j.run);
+if(j.run)g.innerHTML='<b>\u23F3 '+e(j.name)+'</b> &middot; '+(j.ms/1000).toFixed(0)+' dtk &middot; '+j.pct+'%<table>'+(j.msg||'').split('\n').filter(x=>x).map(x=>{const k=x.indexOf(': ');
+return k>0?'<tr><td>'+e(x.slice(0,k))+'</td><td>'+e(x.slice(k+2))+'</td></tr>':'<tr><td colspan=2>'+e(x)+'</td></tr>'}).join('')+'</table>';$('tr').style.whiteSpace='pre-line';$('tb').disabled=j.run;$('tsb').disabled=!j.run;
 TH=j.hist||[];const tt=h=>h.t?ts12(h.t*1000,1):'-';
 $('th').innerHTML=TH.length?TH.map(h=>'<tr><td>'+tt(h)+'</td><td>'+e(h.name)+' <small>('+e(h.arg)+')</small><br><span style="white-space:pre-line">'+e(h.msg)+'</span></td></tr>').join(''):'<tr><td><small>Belum ada</small></td></tr>';
 $('tks').innerHTML=(j.send?'<small>'+e(j.send)+'</small>':'')+(j.pi?'<br><small>Semua hasil di Pi: <a style="color:#93c5fd" href="'+e(j.pi)+'/results" target="_blank">'+e(j.pi)+'/results</a></small>':'')}
@@ -1409,7 +1431,7 @@ function tkCsv(){if(!TH.length){toast('Riwayat kosong',1);return}const q=v=>'"'+
 const rows=[['waktu','tugas','parameter','hasil']].concat(TH.map(h=>[h.t?ts12(h.t*1000,1):'-',h.name,h.arg,h.msg]));
 const b=new Blob(['﻿'+rows.map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv'});const a=document.createElement('a');
 a.href=URL.createObjectURL(b);a.download='hasil-tugas-'+location.hostname+'.csv';document.body.appendChild(a);a.click();a.remove();toast('CSV diunduh \u2713')}
-const tkTick=once(async()=>{if(!D('d_tk')&&!D('d_th'))return;tkShow(await(await fetch('/task')).json())});
+const tkTick=once(async()=>{if(!D('d_tk')&&!D('d_th')&&!D('d_log'))return;tkShow(await(await fetch('/task')).json())});
 setInterval(tkTick,1000);
 async function tkPost(b){try{const r=await fetch('/task',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:b});
 const t=await r.text();r.status==200?toast(t+' \u2713'):toast(t,1)}catch(x){toast('Gagal menghubungi unit',1)}tkTick()}
@@ -1899,6 +1921,8 @@ void handleReset() {
 
 // ---------- Panel realtime ----------
 // GET /live: angka mentah untuk grafik (laju dihitung di browser dari selisih penghitung byte)
+extern volatile bool jobRun;  // didefinisikan di bagian tugas (di bawah)
+extern char jobName[48];
 void handleLive() {
   if (!checkReady()) return;
   bool sta = staUp && WiFi.status() == WL_CONNECTED;
@@ -1915,6 +1939,7 @@ void handleLive() {
   j += ",\"inet\":" + String(inetOk ? "true" : "false");
   j += ",\"wd\":" + String(cfg.wdInt ? "true" : "false");
   j += ",\"mx\":" + String(cfg.maxCli);
+  j += ",\"job\":\"" + (jobRun ? jsonEsc(jobName) : String("")) + "\"";
   j += ",\"temp\":" + String(temperatureRead(), 1) + "}";
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", j);
@@ -2148,6 +2173,19 @@ static void put32(uint8_t *p, uint32_t v) {
   p[3] = v >> 24;
 }
 
+// Angka dengan pemisah ribuan: 1003520 -> "1.003.520"
+static String grp(uint64_t v) {
+  char b[24];
+  snprintf(b, sizeof(b), "%llu", (unsigned long long)v);
+  String o;
+  int n = strlen(b);
+  for (int i = 0; i < n; i++) {
+    if (i && (n - i) % 3 == 0) o += '.';
+    o += b[i];
+  }
+  return o;
+}
+
 // Parameter: nol[,terus][,detik]  mis. "5", "5,terus", "6,terus,600"
 void jobMining(const String &arg) {
   int zeros = 5, maxSec = 0;
@@ -2169,8 +2207,8 @@ void jobMining(const String &arg) {
       } else maxSec = t.toInt();
     }
   }
-  if (zeros < 1 || zeros > 8 || maxSec < 0 || maxSec > 86400) {
-    jobSetMsg("Parameter: nol[,terus][,detik], nol 1-8 (mis. 5 atau 5,terus,600)");
+  if (zeros < 1 || zeros > 15 || maxSec < 0 || maxSec > 86400) {
+    jobSetMsg("Parameter: nol[,terus][,detik], nol 1-15 (mis. 5 atau 5,terus,600)");
     return;
   }
   SHA256Builder sh;
@@ -2184,7 +2222,19 @@ void jobMining(const String &arg) {
   for (int i = 0; i < zeros; i++) expect *= 16;
   Log.printf("[MINING] Simulasi mulai: target %d digit nol (rata-rata %.0f percobaan per blok)%s%s\n", zeros, expect,
              cont ? ", mode terus" : "", maxSec ? (", batas " + String(maxSec) + " dtk").c_str() : "");
-  Log.printf("[MINING] Target: %.*s%.*s\n", zeros, "0000000000", 64 - zeros,
+  {
+    // Perkiraan waktu kasar pada ~10 kH/s (ESP32 klasik)
+    double es = expect / 10000.0;
+    char eb[40];
+    if (es < 120) snprintf(eb, sizeof(eb), "%.0f detik", es);
+    else if (es < 7200) snprintf(eb, sizeof(eb), "%.0f menit", es / 60);
+    else if (es < 172800) snprintf(eb, sizeof(eb), "%.1f jam", es / 3600);
+    else if (es < 63072000) snprintf(eb, sizeof(eb), "%.0f hari", es / 86400);
+    else snprintf(eb, sizeof(eb), "%.0f tahun", es / 31536000);
+    Log.printf("[MINING] Perkiraan waktu per blok: sekitar %s (pada 10 kH/s)%s\n", eb,
+               zeros >= 8 ? ". Kemungkinan besar tidak selesai, hentikan kapan saja" : "");
+  }
+  Log.printf("[MINING] Target: %.*s%.*s\n", zeros, "0000000000000000", 64 - zeros,
              "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
   char lastHash[65] = "";
   uint32_t lastNonce = 0;
@@ -2212,7 +2262,7 @@ void jobMining(const String &arg) {
     memset(best, 0xff, 32);
     uint32_t nonce = 0;
     uint64_t tries = 0;
-    int64_t t0 = esp_timer_get_time(), lastLog = t0;
+    int64_t t0 = esp_timer_get_time(), lastLog = t0, lastPrint = t0;
     uint64_t triesAtLog = 0;
     hashHex(merkle, hex);
     Log.printf("[MINING] Blok #%u: merkle %.16s..., mulai mencari nonce\n", (unsigned)height, hex);
@@ -2227,7 +2277,7 @@ void jobMining(const String &arg) {
         memcpy(best, h, 32);
         if (z >= 3) {
           hashHex(h, hex);
-          Log.printf("[MINING] Hash terbaik baru (%d nol) nonce %u: %s\n", z, (unsigned)nonce, hex);
+          Log.printf("[MINING] Hash terbaik baru: %d nol (nonce %s)\n[MINING]   %s\n", z, grp(nonce).c_str(), hex);
         }
       }
       if (z >= zeros) {
@@ -2242,17 +2292,21 @@ void jobMining(const String &arg) {
           timeUp = true;
           break;
         }
-        if (tn - lastLog >= 2000000) {  // ringkasan tiap 2 detik
+        if (tn - lastLog >= 2000000) {  // status tiap 2 detik, baris log tiap 10 detik
           double hs = (tries - triesAtLog) / ((tn - lastLog) / 1e6);
           lastLog = tn;
           triesAtLog = tries;
           hashHex(best, hex);
           int pct = (int)(tries * 100.0 / expect);
           jobPct = pct > 99 ? 99 : pct;
-          jobSetMsg("Blok #%u: nonce %u, %.1f kH/s, terbaik %.12s... (%d/%d nol)", (unsigned)height, (unsigned)nonce,
-                    hs / 1000, hex, bestZ, zeros);
-          Log.printf("[MINING] #%u nonce=%u  %.1f kH/s  terbaik=%.16s... (%d/%d nol)\n", (unsigned)height, (unsigned)nonce,
-                     hs / 1000, hex, bestZ, zeros);
+          String tr = grp(tries);
+          jobSetMsg("Blok: #%u\nPercobaan: %s (perkiraan %s)\nKecepatan: %.1f kH/s\nHash terbaik: %.12s... (%d dari %d nol)",
+                    (unsigned)height, tr.c_str(), grp((uint64_t)expect).c_str(), hs / 1000, hex, bestZ < 0 ? 0 : bestZ, zeros);
+          if (tn - lastPrint >= 10000000) {
+            lastPrint = tn;
+            Log.printf("[MINING] Blok #%u: %s percobaan, %.1f kH/s, terbaik %d/%d nol\n", (unsigned)height, tr.c_str(),
+                       hs / 1000, bestZ < 0 ? 0 : bestZ, zeros);
+          }
         }
         vTaskDelay(1);  // beri giliran ke repeater
       }
@@ -2264,9 +2318,9 @@ void jobMining(const String &arg) {
     double sec = (esp_timer_get_time() - t0) / 1e6;
     hashHex(h, lastHash);
     lastNonce = nonce;
-    Log.printf("[MINING] *** BLOK #%u DITEMUKAN *** nonce=%u, %llu percobaan, %.1f dtk\n", (unsigned)height,
-               (unsigned)nonce, (unsigned long long)tries, sec);
-    Log.printf("[MINING] hash: %s\n", lastHash);
+    Log.printf("[MINING] *** BLOK #%u DITEMUKAN *** nonce %s, %s percobaan, %.1f dtk\n", (unsigned)height,
+               grp(nonce).c_str(), grp(tries).c_str(), sec);
+    Log.printf("[MINING]   %s\n", lastHash);
     if (recN == 4) {
       memmove(recs, recs + 1, sizeof(BlkRec) * 3);
       recN = 3;
@@ -2281,7 +2335,7 @@ void jobMining(const String &arg) {
   if (sec < 0.001) sec = 0.001;
   double khs = totalTries / sec / 1000;
   char tgt[80];
-  snprintf(tgt, sizeof(tgt), "%d digit nol (%.*s%.*s...)", zeros, zeros, "0000000000", 6, "ffffff");
+  snprintf(tgt, sizeof(tgt), "%d digit nol (%.*s%.*s...)", zeros, zeros, "0000000000000000", 6, "ffffff");
   String m;
   String spd = String(khs, 1);
   spd.replace(".", ",");
@@ -2322,7 +2376,9 @@ const JobDef JOBS[] = {
     {"mining", "Simulasi mining (edukasi)",
      "Meniru proof-of-work Bitcoin: header 80 byte di-hash SHA-256 dua kali, nonce dinaikkan sampai hash diawali "
      "sejumlah digit nol (target manual). Tidak tersambung ke jaringan Bitcoin. Parameter: nol[,terus][,detik], "
-     "mis. 5 (satu blok), 5,terus (blok demi blok), 6,terus,600 (berhenti setelah 600 detik). Prosesnya tampil di Log realtime.",
+     "mis. 5 (satu blok), 5,terus (blok demi blok), 6,terus,600 (berhenti setelah 600 detik). Nol 1-15. Perkiraan waktu "
+     "per blok pada ~10 kH/s: 5 nol 2 menit, 6 nol 28 menit, 7 nol 7,5 jam, 8 nol 5 hari, 9 nol 2,5 bulan, 10 nol 3,5 tahun, "
+     "15 nol jutaan tahun. Prosesnya tampil di Log realtime.",
      "5", jobMining},
     {"latency", "Latensi internet",
      "Mengukur waktu sambung ke 1.1.1.1 beberapa kali lewat WiFi sumber. Parameter: jumlah percobaan (1-20).", "5",

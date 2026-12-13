@@ -168,6 +168,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/wallet/tx.csv":
             return self._send(200, POOL.tx_csv(), "text/csv; charset=utf-8",
                               {"Content-Disposition": "attachment; filename=transfer-koin-esp32.csv"})
+        if path == "/pool/status.json":
+            return self._send(200, json.dumps(POOL.live_status(q.get("alamat", [""])[0][:44]), ensure_ascii=False),
+                              "application/json; charset=utf-8", cors)
         if path == "/pool/node":
             return self._send(200, POOL.node_page(), "text/html; charset=utf-8")
         if path == "/pool":

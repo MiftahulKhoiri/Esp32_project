@@ -75,6 +75,9 @@ Sejak v2.6.1, koin pemilik disimpan di **Dompet utama** di Pi (`http://<ip-pi>:8
   Pi (`journalctl --user -u esp32-ota | grep kode`), jadi orang lain di jaringan tidak bisa sembarang mendaftar. Pemilik
   bisa membuat kode baru kapan saja.
 - **Salah sandi 5 kali** membuat akun dikunci 5 menit. Lupa sandi hanya bisa diatasi dengan memulihkan dari cadangan.
+- **Status mining di halaman dompet** (diperbarui tiap 5 detik): berapa node sedang mining dari total node, kecepatan
+  total, blok yang dicari dan targetnya, daftar node aktif, serta notifikasi "+50 koin dari blok #n oleh <node>" saat
+  hadiah baru masuk. Datanya dari `/pool/status.json`.
 - **Bisa lebih dari satu dompet.** Salah satunya ditandai &#11088; utama sebagai penerima hadiah. Hanya pemilik yang
   bisa memindahkan tanda utama. Node juga bisa diarahkan ke dompet akun mana pun lewat *Alamat penerima hadiah*.
 - **Masuk** dengan nama + sandi membuka sesi 30 menit (cookie). Setelah masuk tersedia saldo, kirim koin, riwayat,

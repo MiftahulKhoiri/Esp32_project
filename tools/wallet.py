@@ -116,7 +116,8 @@ class Ledger:
                     continue
                 a = d["alamat"]
                 self.bal[a] = self.bal.get(a, 0) + want
-                self._h(a, {"tinggi": h, "waktu": t, "jenis": j, "jumlah": want, "lawan": "", "catatan":
+                self._h(a, {"tinggi": h, "waktu": t, "jenis": j, "jumlah": want, "lawan": "",
+                            "penemu": d.get("penambang", ""), "catatan":
                             "hadiah blok" if j == "hadiah" else "hadiah blok offline", "txid": ""})
             elif j == "transfer":
                 e = check_tx(d)

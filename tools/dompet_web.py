@@ -14,6 +14,21 @@ import wallet
 
 esc = html.escape
 
+LIVE = """<div class=box id=live style="margin:10px 0"><b id=lv_h>&#9935;&#65039; memuat status mining...</b>
+<small id=lv_s></small><div id=lv_n style="font-size:.85em;margin-top:6px"></div>
+<small><a href=/pool>detail mining</a></small></div><div id=lv_r></div>
+<script>
+const LA='%s';
+async function lv(){try{const d=await(await fetch('/pool/status.json?alamat='+LA)).json();
+document.getElementById('lv_h').innerHTML='&#9935;&#65039; '+d.aktif+' dari '+d.total+' node sedang mining &middot; '+d.khs.toLocaleString('id-ID')+' kH/s total';
+document.getElementById('lv_s').textContent='Mencari blok #'+d.tinggi+', target '+d.target+' nol';
+document.getElementById('lv_n').innerHTML=d.node.map(n=>'<span class=dot style="background:#22c55e"></span>'+n.nama.replace(/[<>&]/g,'')+' '+n.khs+' kH/s &middot; '+n.lapor+' dtk lalu').join('<br>')||'<small>Tidak ada node aktif. Jalankan "Mining bersama (Pi)" di panel ESP32.</small>';
+if(LA&&d.hadiah.length){const k='lv_last_'+LA,last=+(localStorage.getItem(k)||0),baru=d.hadiah.filter(h=>h.tinggi>last);
+if(last&&baru.length)document.getElementById('lv_r').innerHTML=baru.map(h=>'<div class=ok>&#127881; +'+h.jumlah+' koin dari blok #'+h.tinggi+(h.penemu?' oleh '+h.penemu.replace(/[<>&]/g,''):'')+(h.jenis=='blok offline'?' (blok offline)':'')+'</div>').join('')+document.getElementById('lv_r').innerHTML;
+localStorage.setItem(k,Math.max(last,...d.hadiah.map(h=>h.tinggi)))}}catch(e){document.getElementById('lv_h').textContent='Status mining tidak terbaca'}}
+lv();setInterval(lv,5000);
+</script>"""
+
 
 def _ok(body, title="Dompet utama"):
     return 200, pool_chain._page(title, body), "text/html; charset=utf-8", {}
@@ -47,7 +62,7 @@ def _home(pool, q):
             "<small>Kode pendaftaran tampil di halaman dompet pemilik dan di log Pi "
             "(<code>journalctl --user -u esp32-ota | grep kode</code>).</small><br>") if ws else \
         "<small>Akun pertama menjadi <b>pemilik</b> dan dompetnya menjadi dompet utama.</small><br>"
-    body = """<h1>&#128091; Dompet utama</h1>%s
+    body = (LIVE % "") + """<h1>&#128091; Dompet utama</h1>%s
 <p><small>Dompet pemilik yang disimpan di Pi, <b>terpisah dari node ESP32</b>. Hadiah mining semua node masuk ke dompet
 utama (&#11088;), jadi kalau node rusak koin tidak hilang. Node hanya memakai kuncinya sendiri untuk menandatangani
 kiriman blok. Kunci dompet dienkripsi dengan sandi dompet. Simpan cadangannya: kalau kartu SD Pi rusak, dompet
@@ -108,7 +123,7 @@ def _mine(pool, s, q):
                       esc(e["status"]), (" &middot; " + esc(e["catatan"])) if e["catatan"] and e["jenis"] in ("kirim", "terima") else "")
                    for e in info["riwayat"]) or "<tr><td colspan=2>Belum ada</td></tr>"
     is_main = pool.utama == addr
-    body = """<h1>&#128091; %s%s</h1>%s
+    body = """<h1>&#128091; %s%s</h1>%s""" % (esc(name), " &#11088;" if pool.utama == addr else "", LIVE % addr) + """%s
 <div class=grid><div class=box><b>%s koin</b><small>saldo%s</small></div><div class=box><b>%d</b><small>transfer keluar</small></div></div>
 <div class=kv><span>Alamat</span><code>%s</code></div>
 %s
@@ -124,7 +139,7 @@ def _mine(pool, s, q):
 %s
 <form method=post action=/dompet/keluar><button>Keluar</button></form>
 <p><a href=/dompet>Semua dompet</a> &middot; <a href=/wallet>Saldo semua dompet</a></p>""" % (
-        esc(name), " &#11088;" if is_main else "", _msg(q), pool_chain._grp(info["saldo"]),
+        _msg(q), pool_chain._grp(info["saldo"]),
         (", tersedia %s" % pool_chain._grp(info["tersedia"])) if info["tersedia"] != info["saldo"] else "",
         info["nonce_berikut"] - 1, addr,
         "<p>&#11088; Dompet utama: hadiah mining semua node masuk ke sini (kecuali node yang diatur ke alamat lain).</p>"

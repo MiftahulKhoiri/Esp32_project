@@ -290,6 +290,24 @@ class Pool:
         if not self.reg_code:
             self.new_reg_code()
 
+    def live_status(self, addr=""):
+        """Ringkasan untuk banner halaman dompet: node yang sedang mining + hadiah terbaru ke alamat."""
+        with self.lock:
+            now = time.time()
+            nodes = [u for u in self.units.values() if not u.get("kicked")]
+            act = [u for u in nodes if now - u.get("last", 0) < ACTIVE_SEC]
+            out = {"aktif": len(act), "total": len(nodes), "khs": round(sum(u.get("hs", 0) for u in act) / 1000, 1),
+                   "tinggi": len(self.chain) + 1, "target": self.zeros,
+                   "node": [{"nama": u.get("alias") or u.get("name", ""), "khs": round(u.get("hs", 0) / 1000, 1),
+                             "lapor": int(now - u.get("last", 0))} for u in sorted(act, key=lambda u: -u.get("hs", 0))],
+                   "hadiah": []}
+            if addr:
+                led = self.ledger()
+                out["hadiah"] = [{"tinggi": e["tinggi"], "jumlah": e["jumlah"], "penemu": e.get("penemu", ""),
+                                  "jenis": e["jenis"]} for e in led.hist.get(addr, [])
+                                 if e["jenis"] in ("hadiah", "blok offline")][-5:][::-1]
+            return out
+
     def set_utama(self, addr):
         with self.lock:
             self.utama = addr

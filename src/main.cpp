@@ -1139,13 +1139,21 @@ void updateLed() {
   "body.lt{background:#f1f5f9;color:#0f172a}.lt #sumbar{background:#f1f5f9}.lt .card,.lt #sumbar span{background:#fff;box-shadow:0 1px 3px #0002}" \
   ".lt input,.lt select{background:#f8fafc;color:#0f172a;border-color:#cbd5e1}.lt td:first-child,.lt label,.lt small,.lt h3{color:#475569}" \
   ".lt details.sub,.lt .net{border-color:#e2e8f0}.lt nav{background:#fff;border-color:#e2e8f0}.lt nav a{color:#334155}" \
-  ".lt .ok{color:#15803d}.lt .bad{color:#b91c1c}.lt .warn{color:#a16207}.lt .thm{background:#e2e8f0}"
+  ".lt .ok{color:#15803d}.lt .bad{color:#b91c1c}.lt .warn{color:#a16207}.lt .thm{background:#e2e8f0}" \
+  "h1{font-size:1.15em;margin:8px 0 2px}.sub1{font-size:.8em;color:#94a3b8;margin-top:2px}.lt .sub1{color:#475569}" \
+  "#sumbar{display:grid;grid-template-columns:1.35fr 1fr .9fr 1fr;gap:4px;margin-top:6px}" \
+  "#sumbar span{font-size:.75em;padding:6px 3px;text-align:center;overflow:hidden;text-overflow:ellipsis;border-radius:10px}" \
+  "#sumbar .dot{width:8px;height:8px;margin-right:4px}" \
+  ".tabt{font-size:1em;margin:6px 0 10px;color:#94a3b8}" \
+  "nav a{padding:2px 0;font-size:.75em}nav a.on{color:#60a5fa;font-weight:600}.lt nav a.on{color:#2563eb}" \
+  "nav a.on b{transform:scale(1.15)}nav a b{transition:transform .15s}"
 
 const char PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>ESP32 Repeater</title><style>%STYLE%</style></head><body><main>
-<div class="hd"><h1>ESP32 WiFi Repeater <small>v%FW%</small></h1><button type="button" class="thm" id="thb" onclick="theme()" title="Ganti tema">&#9728;&#65039;</button></div>
-<div id="clk" style="font-size:.95em">&#128197; ...</div><small>Build %BUILD%</small>
-<div id="sumbar"><span id="sb_i">&#127760; ...</span><span id="sb_s">&#128246; ...</span><span id="sb_c">&#128101; ...</span><span id="sb_t">&#128339; --:--</span></div>
+<div class="hd"><h1>ESP32 WiFi Repeater</h1><button type="button" class="thm" id="thb" onclick="theme()" title="Ganti tema">&#9728;&#65039;</button></div>
+<div id="clk" class="sub1">&#128197; ...</div><div class="sub1">v%FW% &middot; build %BUILD%</div>
+<div id="sumbar"><span id="sb_i">...</span><span id="sb_s">...</span><span id="sb_c">...</span><span id="sb_t">--:--</span></div>
+<h2 id="tabt" class="tabt"></h2>
 <details class="card" id="d_st"><summary>🩺 Status</summary><table id="st"><tr><td>Memuat...</td></tr></table></details>
 <details class="card" id="d_cl"><summary>📱 Klien hotspot</summary><table id="cl" class="cl"><tr><td>Memuat...</td></tr></table></details>
 <details class="card" id="d_lv"><summary>📈 Grafik realtime</summary>
@@ -1240,7 +1248,7 @@ Kalau firmware baru tidak sehat dalam 3 kali boot, unit otomatis kembali ke firm
 <details class="card" id="d_dev"><summary>🔌 Perangkat</summary>
 <form method="post" action="/reboot" style="display:inline"><input type="hidden" name="csrf" value="%CSRF%"><button class="sec">Restart</button></form>
 <form method="post" action="/reset" style="display:inline" onsubmit="return confirm('Hapus semua pengaturan dan kembali ke bawaan?')"><input type="hidden" name="csrf" value="%CSRF%"><button class="dng">Reset pabrik</button></form>
-</details></main><nav><a href="#d_st" onclick="go('d_st');return false"><b>🩺</b>Status</a><a href="#d_lv" onclick="go('d_lv');return false"><b>📈</b>Grafik</a><a href="#d_log" onclick="go('d_log');return false"><b>📜</b>Log</a><a href="#d_tk" onclick="go('d_tk');return false"><b>🧮</b>Tugas</a><a href="#d_wifi" onclick="go('d_wifi');return false"><b>⚙️</b>Atur</a><a href="#d_up" onclick="go('d_up');return false"><b>🔄</b>Update</a></nav><div id="toast"></div><script>
+</details></main><nav><a href="#" id="t_pantau" onclick="tab('pantau');return false"><b>📊</b>Pantau</a><a href="#" id="t_alat" onclick="tab('alat');return false"><b>🧮</b>Alat</a><a href="#" id="t_atur" onclick="tab('atur');return false"><b>⚙️</b>Pengaturan</a><a href="#" id="t_sistem" onclick="tab('sistem');return false"><b>🛠️</b>Sistem</a></nav><div id="toast"></div><script>
 const CSRF='%CSRF%';const $=id=>document.getElementById(id);
 function e(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function bars(r){return r>-55?'sangat kuat':r>-67?'kuat':r>-78?'sedang':'lemah'}
@@ -1280,7 +1288,7 @@ x.open('POST','/update');x.setRequestHeader('X-CSRF-Token',CSRF);x.setRequestHea
 async function pull(i){if(i&&!confirm('Unduh dan pasang firmware dari server? Unit akan restart.'))return;
 $('ur').textContent='Memulai...';try{const r=await fetch('/pull',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:'install='+i});
 const t=await r.text();$('ur').textContent=t;r.ok?toast(t):toast(t,1);setTimeout(st,1500)}catch(x){$('ur').textContent='Gagal menghubungi unit';toast('Gagal menghubungi unit',1)}}
-const D=id=>$(id).open;
+const D=id=>$(id).open&&$(id).style.display!='none';
 // Jam nyata: ambil waktu ESP32 tiap menit, jalan sendiri tiap detik di browser
 let tOff=null;
 // Waktu WITA format 12 jam (AM/PM). full: 0 = jam saja, 1 = tanggal pendek + jam, 2 = hari & tanggal lengkap + jam
@@ -1290,12 +1298,12 @@ return d.toLocaleDateString('id-ID',full==2?{timeZone:'UTC',weekday:'long',day:'
 const sigC=r=>r>-67?'g':r>-78?'y':'r';
 // Bar ringkasan: selalu tampil, diperbarui tiap 5 detik
 const sbTick=once(async()=>{const j=await(await fetch('/live')).json();tOff=j.now?j.now*1000-Date.now():null;
-$('sb_i').innerHTML='<i class="dot '+(!j.sta?'r':!j.wd?'y':j.inet?'g':'r')+'"></i>'+(!j.sta?'Sumber putus':!j.wd?'Internet tidak dicek':j.inet?'Internet OK':'Internet putus');
-$('sb_s').innerHTML=j.sta?'<i class="dot '+sigC(j.rssi)+'"></i>&#128246; '+j.rssi+' dBm':'<i class="dot r"></i>&#128246; -';
-$('sb_c').textContent='\u{1F465} '+j.cl+'/'+j.mx+' klien'});
+$('sb_i').innerHTML='<i class="dot '+(!j.sta?'r':!j.wd?'y':j.inet?'g':'r')+'"></i>'+(!j.sta?'Sumber putus':!j.wd?'Tak dicek':j.inet?'Internet OK':'Internet putus');
+$('sb_s').innerHTML=j.sta?'<i class="dot '+sigC(j.rssi)+'"></i>'+j.rssi+' dBm':'<i class="dot r"></i>-';
+$('sb_c').textContent=j.cl+'/'+j.mx+' klien'});
 function clkDraw(){const n=tOff==null?null:Date.now()+tOff;
 $('clk').textContent='\u{1F4C5} '+(n==null?'Jam belum sinkron (menunggu internet)':ts12(n,2)+' WITA');
-$('sb_t').textContent='\u{1F552} '+(n==null?'--:--':ts12(n).replace(/:\d\d (?=[AP]M)/,' '))}
+$('sb_t').textContent=n==null?'--:--':ts12(n).replace(/:\d\d (?=[AP]M)/,' ')}
 sbTick();setInterval(sbTick,5000);setInterval(clkDraw,1000);
 // Pesan singkat
 let tT;function toast(m,err){const t=$('toast');t.textContent=m;t.className='on'+(err?' err':'');clearTimeout(tT);tT=setTimeout(()=>t.className='',2800)}
@@ -1359,7 +1367,17 @@ function saveOpen(){try{localStorage.setItem('esp_open',JSON.stringify([...docum
 $('fset').addEventListener('submit',()=>toast('Menyimpan... unit akan restart'));
 document.querySelectorAll('details.card').forEach(d=>d.addEventListener('toggle',()=>{saveOpen();if(!d.open)return;
 if(d.id=='d_st'||d.id=='d_cl'||d.id=='d_up')st();if(d.id=='d_lv')lvTick();if(d.id=='d_log')lgTick();if(d.id=='d_tk')tkTick()}));
-try{JSON.parse(localStorage.getItem('esp_open')||'[]').forEach(id=>{const d=$(id);if(d)d.open=true})}catch(x){}
+// Menu utama di bawah: hanya bagian dari kelompok terpilih yang tampil
+const TABS={pantau:['\u{1F4CA} Pantau',['d_st','d_cl','d_lv','d_log']],alat:['\u{1F9EE} Alat',['d_tk']],
+atur:['\u2699\uFE0F Pengaturan',['d_wifi','d_hs','d_wd','d_us','d_sec']],sistem:['\u{1F6E0}\uFE0F Sistem',['d_up','d_fw','d_dev']]};
+function tab(g){if(!TABS[g])g='pantau';const ids=TABS[g][1];
+document.querySelectorAll('details.card').forEach(d=>d.style.display=ids.includes(d.id)?'':'none');
+document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.id=='t_'+g));$('tabt').textContent=TABS[g][0];
+if(ids.length==1)$(ids[0]).open=true;try{localStorage.setItem('esp_tab',g)}catch(x){}window.scrollTo(0,0);
+if(['d_st','d_cl','d_up'].some(i=>D(i)))st();lvTick();lgTick();tkTick()}
+{let o=null;try{o=localStorage.getItem('esp_open')}catch(x){}
+(o?(()=>{try{return JSON.parse(o)}catch(x){return[]}})():['d_st']).forEach(id=>{const d=$(id);if(d)d.open=true});
+let t=null;try{t=localStorage.getItem('esp_tab')}catch(x){}tab(t||'pantau')}
 </script></body></html>)HTML";
 
 const char PASS_PAGE[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">

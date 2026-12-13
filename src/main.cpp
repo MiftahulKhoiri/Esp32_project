@@ -1165,6 +1165,10 @@ void updateLed() {
   ".lt .card>small.hint,.lt .card>div>small.hint{background:#f1f5f9}" \
   ".tsel button{margin-right:8px}.tsel button.on{outline:2px solid #60a5fa}" \
   ".dt .off{opacity:.07}.lt .dt .off{opacity:.025}" \
+  ".hi1{background:#0f172a;border-radius:10px;padding:10px 12px;margin-top:10px;font-size:.95em;line-height:1.45;overflow-wrap:anywhere}" \
+  ".hi1 .hw{font-size:.82em;color:#94a3b8}.hi1 .hn{font-weight:600;margin:2px 0 4px}.hi1 .hn small{font-weight:400}" \
+  ".hi1 .hm{white-space:pre-line}.lt .hi1{background:#f1f5f9}" \
+  ".tko{margin-top:12px;overflow-wrap:anywhere}.tkl{font-size:.8em;color:#94a3b8;margin-top:8px}.card,td{overflow-wrap:anywhere}" \
   "#lg{background:#020617;color:#e2e8f0;font-size:.8em;height:300px;overflow:auto;padding:6px 8px;border-radius:8px;margin:8px 0 0;line-height:1.4}" \
   ".ll{padding:3px 0;border-bottom:1px solid #ffffff0f;overflow-wrap:anywhere}.ll i{font-style:normal;color:#64748b;font-size:.85em;margin-right:6px}" \
   ".lb{display:inline-block;font-size:.75em;font-weight:700;padding:0 5px;border-radius:4px;margin-right:6px;background:#334155;color:#e2e8f0}" \
@@ -1211,10 +1215,10 @@ hotspot tetap berjalan selama tugas dikerjakan.</small>
 <button type="button" id="tb" onclick="tkRun()">Jalankan</button>
 <button type="button" class="sec" id="tsb" onclick="tkStop()" disabled>Hentikan</button>
 <progress id="tp" max="100" value="0"></progress>
-<table style="margin-top:8px"><tr><td>Status</td><td id="ts">-</td></tr><tr><td>Hasil</td><td id="tr">-</td></tr></table></details>
+<div class="tko"><div class="tkl">Status</div><div id="ts">-</div><div class="tkl">Hasil</div><div id="tr">-</div></div></details>
 <details class="card" id="d_th"><summary>📋 Riwayat tugas</summary>
 <small>10 hasil terakhir, tersimpan di ESP32 sampai restart. Kirim ke Pi untuk menyimpan permanen.</small>
-<table id="th" class="cl"><tr><td><small>Belum ada</small></td></tr></table>
+<div id="th"><small>Belum ada</small></div>
 <button type="button" onclick="tkPost('send=1')">&#128228; Kirim ke Pi</button>
 <button type="button" class="sec" onclick="tkCsv()">&#128190; Unduh CSV</button>
 <button type="button" class="dng" onclick="ask('&#128465;','Hapus riwayat?','Semua hasil tugas yang tersimpan di ESP32 akan dihapus.','Hapus',1).then(o=>o&&tkPost('clear=1'))">&#128465; Hapus riwayat</button>
@@ -1425,7 +1429,7 @@ $('tp').value=j.pct;$('tr').textContent=j.msg||'-';const g=$('lgst');g.classList
 if(j.run)g.innerHTML='<b>\u23F3 '+e(j.name)+'</b> &middot; '+(j.ms/1000).toFixed(0)+' dtk &middot; '+j.pct+'%<table>'+(j.msg||'').split('\n').filter(x=>x).map(x=>{const k=x.indexOf(': ');
 return k>0?'<tr><td>'+e(x.slice(0,k))+'</td><td>'+e(x.slice(k+2))+'</td></tr>':'<tr><td colspan=2>'+e(x)+'</td></tr>'}).join('')+'</table>';$('tr').style.whiteSpace='pre-line';$('tb').disabled=j.run;$('tsb').disabled=!j.run;
 TH=j.hist||[];const tt=h=>h.t?ts12(h.t*1000,1):'-';
-$('th').innerHTML=TH.length?TH.map(h=>'<tr><td>'+tt(h)+'</td><td>'+e(h.name)+' <small>('+e(h.arg)+')</small><br><span style="white-space:pre-line">'+e(h.msg)+'</span></td></tr>').join(''):'<tr><td><small>Belum ada</small></td></tr>';
+$('th').innerHTML=TH.length?TH.map(h=>'<div class="hi1"><div class="hw">\u{1F552} '+tt(h)+'</div><div class="hn">'+e(h.name)+' <small>(parameter: '+e(h.arg)+')</small></div><div class="hm">'+e(h.msg)+'</div></div>').join(''):'<small>Belum ada</small>';
 $('tks').innerHTML=(j.send?'<small>'+e(j.send)+'</small>':'')+(j.pi?'<br><small>Semua hasil di Pi: <a style="color:#93c5fd" href="'+e(j.pi)+'/results" target="_blank">'+e(j.pi)+'/results</a></small>':'')}
 function tkCsv(){if(!TH.length){toast('Riwayat kosong',1);return}const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
 const rows=[['waktu','tugas','parameter','hasil']].concat(TH.map(h=>[h.t?ts12(h.t*1000,1):'-',h.name,h.arg,h.msg]));

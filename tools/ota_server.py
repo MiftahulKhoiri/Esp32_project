@@ -8,11 +8,20 @@
 - Mengumumkan layanan mDNS "_esp32ota._tcp" lewat avahi-daemon (D-Bus), supaya ESP32 yang
   tersambung ke hotspot "Ap" bisa menemukan alamat Pi otomatis walaupun IP Pi berganti.
   Unit di belakang rantai mendapat alamat ini dari unit di atasnya (/updsrv).
+- Mengumpulkan hasil tugas dari panel ESP32 (tombol "Kirim ke Pi"):
+    POST /results       baris CSV dari ESP32: unit,id,firmware,waktu,tugas,parameter,hasil
+    GET  /results       halaman tabel semua hasil (terbaru di atas), untuk membandingkan unit
+    GET  /results.csv   unduh semua hasil (CSV)
+  Disimpan di ~/esp32-results/results.csv (di luar folder firmware).
 
 Jalankan sebagai layanan user:  systemctl --user enable --now esp32-ota.service
 """
+import csv
+import datetime
 import functools
+import html
 import http.server
+import io
 import os
 import socketserver
 import sys
@@ -20,11 +29,49 @@ import threading
 
 ROOT = os.path.expanduser(os.environ.get("ESP32_OTA_DIR", "~/esp32-ota"))
 PORT = int(os.environ.get("ESP32_OTA_PORT", "8070"))
+RESULTS = os.path.expanduser(os.environ.get("ESP32_RESULTS", "~/esp32-results/results.csv"))
 SERVICE_NAME = "ESP32 repeater OTA"
+HEADER = ["diterima", "ip", "unit", "id", "firmware", "waktu", "tugas", "parameter", "hasil"]
+MAX_BODY = 32 * 1024
+MAX_ROWS_PER_POST = 50
+results_lock = threading.Lock()
+
+
+def read_results():
+    if not os.path.exists(RESULTS):
+        return []
+    with results_lock, open(RESULTS, newline="", encoding="utf-8") as f:
+        rows = list(csv.reader(f))
+    return rows[1:] if rows and rows[0] == HEADER else rows
+
+
+def append_results(ip, rows):
+    os.makedirs(os.path.dirname(RESULTS), exist_ok=True)
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with results_lock:
+        new = not os.path.exists(RESULTS)
+        with open(RESULTS, "a", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow(HEADER)
+            for r in rows:
+                w.writerow([now, ip] + [str(x)[:300] for x in r[:7]])
+
+
+PAGE = """<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Hasil tugas ESP32</title>
+<style>body{{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:16px}}
+table{{border-collapse:collapse;width:100%;font-size:.85em}}td,th{{border-bottom:1px solid #334155;padding:6px;text-align:left;vertical-align:top}}
+th{{color:#94a3b8}}a{{color:#93c5fd}}small{{color:#94a3b8}}select{{padding:6px;background:#1e293b;color:#e2e8f0;border:1px solid #334155}}</style></head>
+<body><h1>&#129518; Hasil tugas ESP32</h1>
+<p><small>{n} hasil dari {u} unit. Terbaru di atas. <a href="/results.csv">Unduh CSV</a></small></p>
+<p>Saring tugas: <select onchange="location.search=this.value?'?tugas='+encodeURIComponent(this.value):''">{opts}</select></p>
+<table><tr><th>Diterima</th><th>Unit</th><th>Firmware</th><th>Waktu di unit</th><th>Tugas</th><th>Parameter</th><th>Hasil</th></tr>{rows}</table>
+</body></html>"""
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
-    # Hanya GET/HEAD file; tidak ada daftar isi folder.
+    # GET/HEAD file firmware tanpa daftar isi folder, plus /results.
     def list_directory(self, path):
         self.send_error(404)
         return None
@@ -32,6 +79,63 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stdout.write("%s %s\n" % (self.client_address[0], fmt % args))
         sys.stdout.flush()
+
+    def _send(self, code, body, ctype, extra=None):
+        data = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        if path == "/results.csv":
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(HEADER)
+            w.writerows(read_results())
+            return self._send(200, "﻿" + buf.getvalue(), "text/csv; charset=utf-8",
+                              {"Content-Disposition": "attachment; filename=hasil-tugas-esp32.csv"})
+        if path == "/results":
+            from urllib.parse import parse_qs
+            want = parse_qs(query).get("tugas", [""])[0]
+            rows = read_results()
+            jobs = sorted({r[6] for r in rows if len(r) > 6})
+            units = {r[2] for r in rows if len(r) > 2}
+            shown = [r for r in rows if len(r) >= 9 and (not want or r[6] == want)]
+            shown.reverse()
+            esc = html.escape
+            trs = "".join(
+                "<tr><td>%s<br><small>%s</small></td><td>%s<br><small>%s</small></td><td>%s</td><td>%s</td>"
+                "<td>%s</td><td>%s</td><td>%s</td></tr>"
+                % (esc(r[0]), esc(r[1]), esc(r[2]), esc(r[3]), esc(r[4]), esc(r[5]), esc(r[6]), esc(r[7]), esc(r[8]))
+                for r in shown[:1000]) or "<tr><td colspan=7>Belum ada hasil</td></tr>"
+            opts = '<option value="">Semua</option>' + "".join(
+                '<option%s>%s</option>' % (" selected" if j == want else "", esc(j)) for j in jobs)
+            return self._send(200, PAGE.format(n=len(shown), u=len(units), opts=opts, rows=trs),
+                              "text/html; charset=utf-8")
+        return super().do_GET()
+
+    def do_POST(self):
+        if self.path.partition("?")[0] != "/results":
+            return self.send_error(404)
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = 0
+        if n <= 0 or n > MAX_BODY:
+            return self._send(413, "Ukuran data tidak valid", "text/plain; charset=utf-8")
+        body = self.rfile.read(n).decode("utf-8", "replace")
+        rows = [r for r in csv.reader(io.StringIO(body)) if len(r) >= 7][:MAX_ROWS_PER_POST]
+        if not rows:
+            return self._send(400, "Tidak ada baris CSV yang valid", "text/plain; charset=utf-8")
+        append_results(self.client_address[0], rows)
+        print("Hasil: %d baris dari %s (%s)" % (len(rows), rows[0][0], self.client_address[0]), flush=True)
+        return self._send(200, "ok %d" % len(rows), "text/plain; charset=utf-8")
 
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -76,7 +180,7 @@ def main():
                 pass
             group = publish_mdns()
     threading.Thread(target=refresh, daemon=True).start()
-    print("Server update ESP32: http://0.0.0.0:%d/ dari %s" % (PORT, ROOT), flush=True)
+    print("Server update ESP32: http://0.0.0.0:%d/ dari %s, hasil tugas di %s" % (PORT, ROOT, RESULTS), flush=True)
     httpd.serve_forever()
 
 

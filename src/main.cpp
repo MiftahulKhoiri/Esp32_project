@@ -1152,7 +1152,12 @@ hotspot tetap berjalan selama tugas dikerjakan.</small>
 <button type="button" class="sec" id="tsb" onclick="tkStop()" disabled>Hentikan</button>
 <progress id="tp" max="100" value="0"></progress>
 <table style="margin-top:8px"><tr><td>Status</td><td id="ts">-</td></tr><tr><td>Hasil</td><td id="tr">-</td></tr></table>
-<h3>Riwayat</h3><table id="th" class="cl"><tr><td><small>Belum ada</small></td></tr></table></details>
+<h3>Riwayat <small>(10 hasil terakhir, tersimpan di ESP32 sampai restart)</small></h3>
+<table id="th" class="cl"><tr><td><small>Belum ada</small></td></tr></table>
+<button type="button" onclick="tkPost('send=1')">&#128228; Kirim ke Pi</button>
+<button type="button" class="sec" onclick="tkCsv()">&#128190; Unduh CSV</button>
+<button type="button" class="dng" onclick="if(confirm('Hapus semua riwayat hasil tugas?'))tkPost('clear=1')">&#128465; Hapus riwayat</button>
+<div id="tks" style="margin-top:8px"></div></details>
 <details class="card" id="d_set"><summary>⚙️ Pengaturan</summary><form method="post" action="/save"><input type="hidden" name="csrf" value="%CSRF%">
 <details class="sub"><summary>📶 WiFi sumber (yang diperkuat)</summary>
 <small>Dicoba berurutan. Kalau sumber 1 hilang, pindah ke sumber 2, lalu 3. Kembali ke sumber 1 otomatis kalau muncul lagi.
@@ -1295,14 +1300,18 @@ lgPos=+r.headers.get('X-Next')||0;const p=$('lg');if(r.headers.get('X-Cut')=='1'
 if(t){p.textContent=(p.textContent+t).slice(-30000);if($('las').checked)p.scrollTop=p.scrollHeight}});
 setInterval(lgTick,1000);
 // Tugas
-let TK=[],tkSeq=-1,TH=[];
+let TK=[],TH=[];
 function tkInfo(){const t=TK.find(t=>t.id==$('tk').value);if(!t)return;$('tkd').innerHTML='<small>'+e(t.desc)+'</small>';$('ta').value=t.def}
 function tkShow(j){if(!TK.length&&j.list){TK=j.list;$('tk').innerHTML=TK.map(t=>'<option value="'+e(t.id)+'">'+e(t.label)+'</option>').join('');tkInfo()}
 $('ts').innerHTML=j.run?'<span class=warn>Berjalan: '+e(j.name)+'</span> <small>'+(j.ms/1000).toFixed(1)+' dtk</small>':j.name?'Selesai: '+e(j.name)+' <small>('+(j.ms/1000).toFixed(1)+' dtk)</small>':'Belum ada tugas';
 $('tp').value=j.pct;$('tr').textContent=j.msg||'-';$('tb').disabled=j.run;$('tsb').disabled=!j.run;
-if(!j.run&&j.name&&j.seq!=tkSeq){TH.unshift([new Date().toLocaleTimeString(),j.name,j.msg]);TH=TH.slice(0,8);
-$('th').innerHTML=TH.map(h=>'<tr><td>'+h[0]+'</td><td>'+e(h[1])+': '+e(h[2])+'</td></tr>').join('')}
-if(!j.run)tkSeq=j.seq}
+TH=j.hist||[];const tt=h=>h.t?new Date(h.t*1000).toLocaleString('id-ID',{timeZone:'Asia/Makassar'}):'-';
+$('th').innerHTML=TH.length?TH.map(h=>'<tr><td>'+tt(h)+'</td><td>'+e(h.name)+' <small>('+e(h.arg)+')</small><br>'+e(h.msg)+'</td></tr>').join(''):'<tr><td><small>Belum ada</small></td></tr>';
+$('tks').innerHTML=(j.send?'<small>'+e(j.send)+'</small>':'')+(j.pi?'<br><small>Semua hasil di Pi: <a style="color:#93c5fd" href="'+e(j.pi)+'/results" target="_blank">'+e(j.pi)+'/results</a></small>':'')}
+function tkCsv(){if(!TH.length){alert('Riwayat kosong');return}const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
+const rows=[['waktu','tugas','parameter','hasil']].concat(TH.map(h=>[h.t?new Date(h.t*1000).toLocaleString('id-ID',{timeZone:'Asia/Makassar'}):'-',h.name,h.arg,h.msg]));
+const b=new Blob(['﻿'+rows.map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv'});const a=document.createElement('a');
+a.href=URL.createObjectURL(b);a.download='hasil-tugas-'+location.hostname+'.csv';document.body.appendChild(a);a.click();a.remove()}
 const tkTick=once(async()=>{if(!D('d_tk'))return;tkShow(await(await fetch('/task')).json())});
 setInterval(tkTick,1000);
 async function tkPost(b){try{const r=await fetch('/task',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:b});
@@ -2070,12 +2079,100 @@ const JobDef JOBS[] = {
      "100000", jobPrime},
 };
 
+// Riwayat hasil tugas (10 terakhir, di RAM)
+#define HIST_N 10
+struct JobHist {
+  uint32_t t;  // epoch (0 = jam belum sinkron)
+  char name[48];
+  char arg[41];
+  char msg[200];
+};
+JobHist jobHist[HIST_N];
+volatile int histCount = 0, histHead = 0;  // histHead = slot berikutnya
+char sendMsg[120] = "";
+volatile bool sendRun = false;
+
+void histAdd(const char *name, const char *arg, const String &msg) {
+  time_t now = time(nullptr);
+  JobHist h;
+  h.t = now > 1700000000 ? (uint32_t)now : 0;
+  strlcpy(h.name, name, sizeof(h.name));
+  strlcpy(h.arg, arg, sizeof(h.arg));
+  strlcpy(h.msg, msg.c_str(), sizeof(h.msg));
+  portENTER_CRITICAL(&jobMux);
+  jobHist[histHead] = h;
+  histHead = (histHead + 1) % HIST_N;
+  if (histCount < HIST_N) histCount = histCount + 1;
+  portEXIT_CRITICAL(&jobMux);
+}
+
+// Salin riwayat, terbaru dulu
+int histCopy(JobHist *out) {
+  portENTER_CRITICAL(&jobMux);
+  int n = histCount;
+  for (int i = 0; i < n; i++) out[i] = jobHist[(histHead - 1 - i + HIST_N) % HIST_N];
+  portEXIT_CRITICAL(&jobMux);
+  return n;
+}
+
+void setSendMsg(const String &m) {
+  portENTER_CRITICAL(&jobMux);
+  strlcpy(sendMsg, m.c_str(), sizeof(sendMsg));
+  portEXIT_CRITICAL(&jobMux);
+}
+
+String csvQ(const String &v) {
+  String r = v;
+  r.replace("\"", "\"\"");
+  r.replace("\n", " ");
+  return "\"" + r + "\"";
+}
+
+// Kirim riwayat ke server di Pi: POST <server>/results (CSV: unit,id,firmware,waktu,tugas,parameter,hasil)
+void sendTask(void *) {
+  static JobHist h[HIST_N];
+  int n = histCopy(h);
+  String base = updBase();
+  if (!n) setSendMsg("Riwayat kosong, tidak ada yang dikirim");
+  else if (!base.startsWith("http://")) setSendMsg("Server di Pi belum ditemukan (isi URL manual di Pengaturan)");
+  else if (!staUp) setSendMsg("WiFi sumber belum terhubung");
+  else {
+    String body;
+    for (int i = n - 1; i >= 0; i--) {  // urut waktu
+      char tb[24] = "-";
+      if (h[i].t) {
+        time_t t = h[i].t;
+        struct tm tm;
+        localtime_r(&t, &tm);
+        strftime(tb, sizeof(tb), "%Y-%m-%d %H:%M:%S", &tm);
+      }
+      body += csvQ(hostName()) + "," + csvQ(myId) + "," + csvQ(FW_VERSION) + "," + csvQ(tb) + "," + csvQ(h[i].name) + "," +
+              csvQ(h[i].arg) + "," + csvQ(h[i].msg) + "\n";
+    }
+    HTTPClient http;
+    http.setTimeout(8000);
+    http.setConnectTimeout(5000);
+    if (!http.begin(base + "/results")) setSendMsg("URL server tidak valid");
+    else {
+      http.addHeader("Content-Type", "text/csv; charset=utf-8");
+      int code = http.POST(body);
+      if (code == 200) setSendMsg(String(n) + " hasil terkirim ke Pi");
+      else setSendMsg("Gagal kirim ke Pi (HTTP " + String(code) + "). Server di Pi mungkin versi lama.");
+      http.end();
+      Log.printf("[TUGAS] Kirim %d hasil ke %s/results: HTTP %d\n", n, base.c_str(), code);
+    }
+  }
+  sendRun = false;
+  vTaskDelete(nullptr);
+}
+
 void jobTask(void *) {
   const JobDef *d = jobCur;
   Log.printf("[TUGAS] Mulai: %s (%s)\n", d->label, jobArg.c_str());
   d->fn(jobArg);
   jobEnd = millis();
   Log.printf("[TUGAS] Selesai: %s\n", jobGetMsg().c_str());
+  histAdd(d->label, jobArg.c_str(), jobGetMsg());
   jobSeq = jobSeq + 1;
   jobRun = false;
   vTaskDelete(nullptr);
@@ -2113,6 +2210,30 @@ void handleTask() {
   if (!checkReady()) return;
   if (server.method() == HTTP_POST) {
     if (!checkCsrf()) return;
+    if (server.arg("clear") == "1") {
+      portENTER_CRITICAL(&jobMux);
+      histCount = 0;
+      histHead = 0;
+      portEXIT_CRITICAL(&jobMux);
+      setSendMsg("");
+      Log.println("[TUGAS] Riwayat dihapus");
+      server.send(200, "text/plain; charset=utf-8", "Riwayat dihapus");
+      return;
+    }
+    if (server.arg("send") == "1") {
+      if (sendRun) {
+        server.send(409, "text/plain; charset=utf-8", "Masih mengirim, tunggu sebentar");
+        return;
+      }
+      sendRun = true;
+      setSendMsg("Mengirim ke Pi...");
+      if (xTaskCreate(sendTask, "send_res", 8192, nullptr, 1, nullptr) != pdPASS) {
+        sendRun = false;
+        setSendMsg("Gagal membuat task kirim");
+      }
+      server.send(200, "text/plain; charset=utf-8", "Mengirim...");
+      return;
+    }
     if (server.arg("stop") == "1") {
       jobCancel = true;
       server.send(200, "text/plain; charset=utf-8", "Menghentikan...");
@@ -2130,6 +2251,25 @@ void handleTask() {
   j += ",\"msg\":\"" + jsonEsc(jobGetMsg()) + "\"";
   j += ",\"ms\":" + String(ms);
   j += ",\"seq\":" + String((unsigned long)jobSeq);
+  {
+    static JobHist h[HIST_N];
+    int n = histCopy(h);
+    j += ",\"hist\":[";
+    for (int i = 0; i < n; i++) {
+      if (i) j += ",";
+      j += "{\"t\":" + String((unsigned long)h[i].t) + ",\"name\":\"" + jsonEsc(h[i].name) + "\",\"arg\":\"" +
+           jsonEsc(h[i].arg) + "\",\"msg\":\"" + jsonEsc(h[i].msg) + "\"}";
+    }
+    j += "]";
+    char sm[120];
+    portENTER_CRITICAL(&jobMux);
+    memcpy(sm, sendMsg, sizeof(sm));
+    portEXIT_CRITICAL(&jobMux);
+    sm[sizeof(sm) - 1] = 0;
+    j += ",\"send\":\"" + jsonEsc(sm) + "\"";
+    String b = updBase();
+    j += ",\"pi\":\"" + jsonEsc(b.startsWith("http://") ? b : String("")) + "\"";
+  }
   j += ",\"list\":[";
   for (size_t i = 0; i < sizeof(JOBS) / sizeof(JOBS[0]); i++) {
     if (i) j += ",";

@@ -1,51 +1,224 @@
 # ESP32 WiFi Repeater
 
-Firmware buatan sendiri untuk ESP32 (DevKit/WROOM) yang menjadikan ESP32 sebagai **repeater WiFi dengan NAT**:
+Firmware buatan sendiri untuk ESP32 (DevKit/WROOM) yang menjadikan ESP32 sebagai **repeater WiFi dengan NAT**.
 ESP32 tersambung ke WiFi sumber, memancarkan hotspot sendiri, lalu meneruskan internet lewat NAPT.
-Bisa dirantai (unit 1 → unit 2 → …) dan diupdate lewat jaringan dari server di Raspberry Pi.
+Unit bisa dirantai (unit 1 → unit 2 → …) dan diupdate lewat jaringan dari server update di Raspberry Pi.
 
 ## Fitur
 
-- **Mode AP+STA dengan NAPT**, hingga 10 klien per unit, subnet hotspot otomatis bergeser kalau bentrok dengan sumber.
-- **3 WiFi sumber berurutan** dengan pindah otomatis, pencegahan loop rantai, dan watchdog internet bertahap
-  (sambung ulang → pindah sumber → restart dengan jeda berlipat).
-- **Panel web** (Basic Auth + token CSRF, paksa ganti password bawaan), tampilan HP dengan 5 tab bawah:
-  - 🏠 Dashboard: jam digital 7 segmen, tanggal, sinyal, status koneksi, jumlah klien, penanda tugas aktif
-  - 📊 Pantau: status jaringan, daftar klien, grafik realtime
-  - 🧮 Alat: log realtime berwarna, tugas (simulasi mining edukasi, latensi, tes kecepatan), riwayat hasil
-  - ⚙️ Pengaturan: WiFi sumber, hotspot, watchdog, server update, keamanan, tampilan (tema terang/gelap)
-  - 🛠️ Sistem: informasi unit, update dari server, unggah firmware manual, restart/reset
-- **OTA aman**: cek chip/ukuran/SHA-256, auto-rollback kalau firmware baru tidak sehat dalam 3 kali boot,
-  versi otomatis `BASE_VERSION+hash git`.
-- **Pull OTA dari Pi**: unit menemukan server update lewat mDNS (`_esp32ota._tcp`), unit di belakang rantai
-  menanyakan ke unit di depannya; URL manual sebagai cadangan.
-- Hostname unik + mDNS (`repeater-xxxxxx.local`), jam NTP (WITA, format 12 jam), log lewat web tanpa kabel.
+- **Mode AP+STA dengan NAPT**: hingga 10 klien per unit. Subnet hotspot otomatis bergeser kalau bentrok dengan sumber.
+- **3 WiFi sumber berurutan** dengan pindah otomatis dan pencegahan loop rantai.
+- **Watchdog internet bertahap**: sambung ulang, lalu pindah sumber, lalu restart dengan jeda berlipat.
+- **Panel web** dengan Basic Auth dan token CSRF. Password bawaan wajib diganti saat login pertama. Tampilan HP punya 5 tab bawah:
+  - 🏠 **Dashboard**: jam digital 7 segmen, tanggal, sinyal, status koneksi, jumlah klien, dan penanda tugas aktif.
+  - 📊 **Pantau**: status jaringan, daftar klien, dan grafik realtime.
+  - 🧮 **Alat**: log realtime berwarna, tugas (simulasi mining edukasi, latensi, tes kecepatan), dan riwayat hasil.
+  - ⚙️ **Pengaturan**: WiFi sumber, hotspot, watchdog, server update, keamanan, dan tema terang/gelap.
+  - 🛠️ **Sistem**: informasi unit, update dari server, unggah firmware manual, restart, dan reset pabrik.
+- **OTA aman**:
+  - Firmware dicek chip, ukuran, dan SHA-256-nya sebelum dipasang.
+  - Auto-rollback kalau firmware baru tidak sehat dalam 3 kali boot.
+  - Versi dibuat otomatis dengan format `BASE_VERSION+hash git`.
+- **Pull OTA dari Pi**: unit menemukan server update lewat mDNS (`_esp32ota._tcp`). Unit di belakang rantai menanyakan alamatnya ke unit di depannya.
+- **Lainnya**:
+  - Hostname unik dengan mDNS, misalnya `repeater-xxxxxx.local`.
+  - Jam NTP zona WITA dengan format 12 jam.
+  - Log bisa dilihat lewat web tanpa kabel.
+  - Hasil tugas bisa dikirim ke Pi.
 
-## Struktur
+## Isi repo
 
 | Path | Isi |
 |---|---|
 | `src/main.cpp` | Seluruh firmware (satu file) |
-| `platformio.ini` | Env `esp32`, `esp32s3`, `esp32c3` (pioarduino, Arduino core 3.x) |
-| `scripts/versioning.py` | Versi firmware otomatis dari `BASE_VERSION` + hash git |
-| `tools/ota_server.py` | Server update + penerima hasil tugas (port 8070, diumumkan lewat avahi) |
-| `tools/esp32-ota.service` | systemd user service untuk server update |
-| `tools/ota_publish.sh` | Build lalu terbitkan firmware ke server update |
-| `tools/update_app.sh`, `tools/ota_update.sh` | Flash lewat USB / unggah OTA manual |
-| `ATURAN_PENGEMBANGAN.md` | Aturan pengembangan proyek ini |
+| `platformio.ini` | Env `esp32`, `esp32s3`, `esp32c3` (pioarduino, Arduino core 3.x, partisi `min_spiffs.csv` dengan dua slot OTA) |
+| `scripts/versioning.py` | Versi firmware otomatis: `BASE_VERSION` + hash git (+ `-dirty` kalau belum di-commit) |
+| `tools/setup_pi.sh` | Menyiapkan Pi sekali jalan: cek paket, PlatformIO, esptool, skrip flash, dan server update |
+| `tools/ota_server.py` | Server update. HTTP port 8070 menyajikan `~/esp32-ota`, diumumkan lewat avahi (mDNS). Juga menerima hasil tugas di `/results` |
+| `tools/esp32-ota.service` | systemd **user** service untuk `ota_server.py` |
+| `tools/ota_publish.sh` | Build lalu terbitkan firmware ke `~/esp32-ota/<env>/` (firmware.bin + manifest.txt), lalu memanggil `fw_archive.sh` |
+| `tools/fw_archive.sh` | Simpan firmware ke `~/esp32-fw-archive` dan ke branch GitHub `firmware`, hanya 3 versi terbaru |
+| `tools/update_app.sh` | Flash lewat USB tanpa menghapus pengaturan (aplikasi + otadata), coba ulang 3x |
+| `tools/ota_update.sh` | Dorong firmware langsung ke unit lewat jaringan (cadangan kalau pull OTA tidak bisa) |
+| `ATURAN_PENGEMBANGAN.md` | Aturan pengembangan proyek ini (wajib dibaca sebelum mengubah kode) |
+| `CHANGELOG.md` | Riwayat versi v2.0 sampai sekarang |
+| `docs/CARA_KERJA_FIRMWARE_V2.md` | Cara kerja firmware: sumber cadangan, loop, OTA, rollback, watchdog, keamanan |
+| `docs/JARINGAN.md` | Contoh susunan jaringan berantai, alamat panel, posisi Pi dan server update |
 
-## Build dan flash
+Folder di luar repo yang dibuat oleh setup:
+
+| Folder | Isi |
+|---|---|
+| `~/esp32-ota/<env>/` | Firmware terbaru yang ditawarkan ke ESP32 (`firmware.bin`, `manifest.txt`) |
+| `~/esp32-results/results.csv` | Hasil tugas yang dikirim dari panel ("Kirim ke Pi") |
+| `~/esp32-tools/` | Salinan skrip flash + venv esptool |
+| `~/esp32-fw-archive/<versi>/<env>/` | Arsip firmware 3 versi terbaru (sama dengan isi branch GitHub `firmware`) |
+
+---
+
+## Langkah lengkap dari nol
+
+Contoh di bawah memakai Raspberry Pi OS (Debian) dengan user biasa. Pi dan ESP32 unit pertama harus berada di jaringan WiFi yang sama.
+
+### 1. Ambil kode
 
 ```bash
-pio run -e esp32                 # build
-pio run -e esp32 -t upload       # flash pertama lewat USB
-bash tools/ota_publish.sh esp32  # terbitkan ke server update di Pi
+cd ~
+git clone https://github.com/MiftahulKhoiri/Esp32_project.git esp32_repeater
+cd ~/esp32_repeater
 ```
 
-Setelah firmware pertama terpasang lewat USB, update berikutnya cukup dari panel:
-**Sistem → Update dari server (Pi) → Pasang dari server**. Uji dulu di satu unit sebelum semua unit.
+Nama folder `esp32_repeater` dipakai oleh skrip (`ota_publish.sh`, `update_app.sh`), jadi sebaiknya jangan diganti.
 
-## Bawaan
+### 2. Siapkan Pi (sekali saja)
 
-Hotspot `ESP32_Repeater` / `12345678`, panel `http://10.10.10.1` user `admin` / `admin12345`
-(wajib diganti saat login pertama). Reset pabrik: tahan tombol BOOT 5 detik.
+```bash
+bash tools/setup_pi.sh
+```
+
+Skrip ini mengecek dan memasang semua kebutuhan, dan aman dijalankan berulang. Skrip tidak memakai `sudo`. Kalau ada yang kurang, skrip menampilkan perintah `[PERLU]`, biasanya:
+
+```bash
+sudo apt update && sudo apt install -y git python3 python3-venv python3-dbus avahi-daemon curl
+sudo usermod -aG dialout $USER        # akses port USB ESP32, lalu logout/login
+sudo loginctl enable-linger $USER     # server update tetap jalan walau tidak ada yang login
+```
+
+Jalankan perintah itu, lalu ulangi `bash tools/setup_pi.sh`. Skrip ini melakukan:
+
+1. Memasang **PlatformIO** ke `~/.platformio` (installer resmi `get-platformio.py`).
+2. Membuat venv **esptool** di `~/esp32-tools/.venv` dan menyalin `update_app.sh` serta `ota_update.sh` ke `~/esp32-tools/`.
+3. Membuat `~/esp32-ota` dan `~/esp32-results`, memasang `esp32-ota.service` ke `~/.config/systemd/user/`, lalu menyalakannya.
+
+Cek server update:
+
+```bash
+systemctl --user status esp32-ota          # harus "active (running)"
+journalctl --user -u esp32-ota -f          # log server
+avahi-browse -rt _esp32ota._tcp            # (opsional, paket avahi-utils) cek pengumuman mDNS
+```
+
+<details><summary>Memasang server update secara manual (tanpa setup_pi.sh)</summary>
+
+```bash
+mkdir -p ~/esp32-ota ~/esp32-results ~/.config/systemd/user
+cp tools/esp32-ota.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now esp32-ota.service
+```
+
+Service menjalankan `python3 ~/esp32_repeater/tools/ota_server.py`. Server ini butuh `python3-dbus` dan `avahi-daemon` untuk mDNS. Tanpa keduanya, HTTP tetap jalan dan ESP32 cukup diberi URL manual.
+
+Variabel lingkungan opsional: `ESP32_OTA_DIR` (bawaan `~/esp32-ota`), `ESP32_OTA_PORT` (bawaan `8070`), `ESP32_RESULTS` (bawaan `~/esp32-results/results.csv`).
+</details>
+
+### 3. Build firmware
+
+```bash
+~/.platformio/penv/bin/pio run -e esp32
+```
+
+Build pertama mengunduh toolchain (beberapa ratus MB). Kalau Pi kekurangan daya (`vcgencmd get_throttled` bukan `0x0`), build lebih ringan dengan `nice -n 10 ~/.platformio/penv/bin/pio run -e esp32 -j 2`.
+
+### 4. Flash pertama lewat USB
+
+Colok ESP32 ke Pi dengan kabel USB data.
+
+```bash
+~/.platformio/penv/bin/pio run -e esp32 -t upload     # unit baru: flash penuh (bootloader + partisi + aplikasi)
+bash ~/esp32-tools/update_app.sh esp32                # unit yang sudah punya pengaturan: aplikasi saja, pengaturan aman
+~/.platformio/penv/bin/pio device monitor             # lihat log serial (115200)
+```
+
+Flash pertama **wajib lewat USB**, karena partisi OTA dan firmware ber-OTA belum ada di unit. Setelah itu semua update bisa lewat jaringan.
+
+### 5. Atur unit dari HP
+
+1. Sambungkan HP ke hotspot `ESP32_Repeater` (password `12345678`).
+2. Buka `http://10.10.10.1` dan login dengan user `admin`, password `admin12345`. Panel langsung meminta password baru.
+3. Di ⚙️ **Pengaturan**:
+   - Isi WiFi sumber 1 (dan cadangan kalau ada).
+   - Ganti nama dan password hotspot.
+   - Tekan **Simpan & restart**.
+4. Unit berikutnya dalam rantai memakai hotspot unit sebelumnya sebagai sumber.
+
+### 6. Terbitkan versi baru (rilis)
+
+1. Ubah kode, lalu naikkan `BASE_VERSION` di `scripts/versioning.py` (aturan versi ada di `ATURAN_PENGEMBANGAN.md`).
+2. Commit perubahannya:
+
+   ```bash
+   git add -A && git commit -m "v2.x.y: ..."
+   ```
+
+3. Terbitkan ke server update:
+
+   ```bash
+   bash tools/ota_publish.sh esp32
+   ```
+
+`ota_publish.sh` melakukan tiga hal:
+
+1. Mem-build firmware. Kode yang belum di-commit ditolak (`-f` hanya untuk uji).
+2. Menyalin hasilnya ke `~/esp32-ota/esp32/` beserta `manifest.txt` (versi, ukuran, SHA-256, chip). Server update hanya menyimpan versi terbaru.
+3. Menjalankan `tools/fw_archive.sh`: firmware disimpan ke `~/esp32-fw-archive` dan di-push ke branch GitHub **`firmware`**. Hanya 3 versi terbaru yang disimpan. Branch itu selalu ditimpa (force push), jadi file `.bin` lama tidak menumpuk di riwayat git. Matikan dengan `ESP32_NO_GITHUB=1`.
+
+File firmware siap pakai bisa diunduh dari branch `firmware`: https://github.com/MiftahulKhoiri/Esp32_project/tree/firmware
+
+- `firmware.bin`: untuk update lewat panel atau `update_app.sh`. Pengaturan tetap aman.
+- `firmware.factory.bin`: untuk flash penuh unit baru lewat USB di alamat `0x0`. Pengaturan terhapus.
+
+### 7. Update unit lewat jaringan (OTA)
+
+Di panel unit, buka 🛠️ **Sistem → Update dari server (Pi)**:
+
+- **Cek update**: membandingkan versi unit dengan versi di server.
+- **Pasang dari server**: mengunduh, mengecek SHA-256 dan chip, memasang, lalu restart.
+
+Kalau firmware baru gagal boot 3 kali, unit otomatis kembali ke firmware lama.
+
+- **Alamat server dicari otomatis.** Unit yang tersambung ke jaringan yang sama dengan Pi memakai mDNS. Unit di belakang rantai bertanya ke unit di depannya.
+- **Kalau pencarian gagal**, isi URL manual di ⚙️ **Pengaturan → Server update**, misalnya `http://192.168.x.x:8070`.
+- **Update otomatis berkala** bisa diatur di kartu yang sama, dengan isian "Cek & pasang otomatis tiap (jam)".
+
+**Aturan: uji dulu di satu unit**, baru update unit lainnya.
+
+Cadangan tanpa server, yaitu dorong langsung dari Pi ke unit yang bisa dijangkau. Tulis unit terjauh lebih dulu:
+
+```bash
+bash ~/esp32-tools/ota_update.sh -b -p PASSWORD_ADMIN 10.10.11.1 10.10.10.1
+```
+
+Unggah manual juga bisa dari panel: **Sistem → Unggah firmware manual** (`.pio/build/esp32/firmware.bin`).
+
+### 8. Hasil tugas di Pi
+
+Di tab 🧮 **Alat → Riwayat tugas**, tombol **Kirim ke Pi** mengirim hasil ke server update. Hasilnya bisa dilihat di:
+
+- `http://<ip-pi>:8070/results`: tabel di browser.
+- `http://<ip-pi>:8070/results.csv`: unduh CSV.
+- File `~/esp32-results/results.csv` di Pi.
+
+### 9. Simpan ke GitHub
+
+```bash
+git push                 # kode sumber (branch main), setelah setiap commit/rilis
+git push --tags          # tag versi (v2.0.1 ... v2.4.7)
+```
+
+Firmware `.bin` tidak masuk branch `main` (lihat `.gitignore`). Firmware dikirim otomatis ke branch `firmware` oleh `ota_publish.sh`.
+
+Remote `origin` memakai SSH (`git@github.com:MiftahulKhoiri/Esp32_project.git`). Pi harus punya kunci SSH yang terdaftar di akun GitHub (`ssh -T git@github.com` untuk mengecek).
+
+---
+
+## Bawaan dan reset
+
+- Hotspot `ESP32_Repeater` / `12345678`, IP panel `10.10.10.1/24`.
+- Admin panel `admin` / `admin12345` (wajib diganti saat login pertama).
+- Reset pabrik: tahan tombol **BOOT** 5 detik (GPIO0; GPIO9 di ESP32-C3), atau lewat **Sistem → Perangkat → Reset pabrik**.
+- LED (GPIO2):
+  - kedip 1 detik: sumber belum diatur
+  - kedip cepat: sedang menyambung
+  - menyala: jalan
+  - menyala dengan dua kedipan: ada klien

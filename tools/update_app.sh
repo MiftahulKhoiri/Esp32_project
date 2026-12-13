@@ -11,8 +11,8 @@ case "$ENV" in
   esp32c3) CHIP=esp32c3 ;;
   *) echo "env tidak dikenal: $ENV"; exit 2 ;;
 esac
-E=/home/pi5/esp32-tools/.venv/bin/esptool
-BIN=/home/pi5/esp32_repeater/.pio/build/$ENV/firmware.bin
+E=$HOME/esp32-tools/.venv/bin/esptool
+BIN=$HOME/esp32_repeater/.pio/build/$ENV/firmware.bin
 BOOTAPP=$(ls ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin 2>/dev/null | head -1)
 [ -f "$BIN" ] || { echo "HASIL: $BIN belum ada, build dulu"; exit 2; }
 [ -f "$BOOTAPP" ] || { echo "HASIL: boot_app0.bin tidak ditemukan"; exit 2; }

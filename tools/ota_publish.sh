@@ -44,5 +44,9 @@ for env in "$@"; do
   mv "$OUT/$env/.manifest.tmp" "$OUT/$env/manifest.txt"
   echo "Terbit: $env v$ver ($size byte, sha256 ${sha:0:12}...)"
 done
+# Simpan juga ke GitHub (branch "firmware", 3 versi terbaru). Matikan dengan ESP32_NO_GITHUB=1.
+if [ "$FORCE" = 0 ]; then
+  bash "$PROJ/tools/fw_archive.sh" "$@" || echo "Peringatan: arsip ke GitHub gagal (firmware tetap terbit di server Pi)"
+fi
 ip4=$(hostname -I 2>/dev/null | awk '{print $1}')
 echo "Server: http://${ip4:-<ip-pi>}:8070/  (ESP32 menemukan alamat ini otomatis lewat mDNS)"

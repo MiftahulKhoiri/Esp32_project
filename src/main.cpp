@@ -1942,6 +1942,116 @@ void jobLatency(const String &arg) {
                  jobCancel ? " (dihentikan)" : "");
 }
 
+// Tes kecepatan unduh: "pi" = firmware.bin dari server update di Pi (jaringan lokal),
+// "internet" = file uji 1 MB dari internet, atau URL http:// sendiri. Data dibuang, hanya dihitung.
+void jobSpeed(const String &arg) {
+  String a = arg;
+  a.trim();
+  String url;
+  if (a == "" || a == "pi") {
+    String b = updBase();
+    if (!b.startsWith("http://")) {
+      jobSetMsg("Server update di Pi belum ditemukan. Isi URL manual di Pengaturan atau pakai parameter: internet");
+      return;
+    }
+    url = b + "/" FW_ENV "/firmware.bin";
+  } else if (a == "internet") {
+    url = "http://speedtest.tele2.net/1MB.zip";
+  } else if (a.startsWith("http://")) {
+    url = a;
+  } else {
+    jobSetMsg("Parameter: pi, internet, atau URL http://...");
+    return;
+  }
+  if (!staUp) {
+    jobSetMsg("WiFi sumber belum terhubung");
+    return;
+  }
+  HTTPClient http;
+  http.setTimeout(10000);
+  http.setConnectTimeout(5000);
+  if (!http.begin(url)) {
+    jobSetMsg("URL tidak valid");
+    return;
+  }
+  jobSetMsg("Menghubungi %s ...", url.c_str());
+  int code = http.GET();
+  if (code != 200) {
+    jobSetMsg("Gagal: HTTP %d dari %s", code, url.c_str());
+    http.end();
+    return;
+  }
+  int total = http.getSize();  // -1 kalau tidak diketahui
+  WiFiClient *st = http.getStreamPtr();
+  static uint8_t buf[2048];
+  uint32_t got = 0;
+  const uint32_t LIMIT = 20UL * 1024 * 1024;  // batas 20 MB
+  unsigned long t0 = millis(), last = millis(), lastMsg = 0;
+  while (!jobCancel && (http.connected() || st->available()) && (total < 0 || got < (uint32_t)total) && got < LIMIT) {
+    size_t av = st->available();
+    if (!av) {
+      if (millis() - last > 10000) break;  // macet 10 detik
+      vTaskDelay(1);
+      continue;
+    }
+    int n = st->readBytes(buf, av > sizeof(buf) ? sizeof(buf) : av);
+    if (n <= 0) continue;
+    got += n;
+    last = millis();
+    if (millis() - lastMsg > 300) {
+      lastMsg = millis();
+      float sec = (millis() - t0) / 1000.0f;
+      if (total > 0) jobPct = (int)((uint64_t)got * 100 / total);
+      jobSetMsg("%u KB diunduh, %.0f KB/s (%.2f Mbps)", (unsigned)(got / 1024), sec > 0 ? got / 1024.0f / sec : 0,
+                sec > 0 ? got * 8 / 1e6f / sec : 0);
+    }
+  }
+  http.end();
+  float sec = (millis() - t0) / 1000.0f;
+  if (sec < 0.001f) sec = 0.001f;
+  jobPct = 100;
+  bool part = jobCancel || (total > 0 && got < (uint32_t)total);
+  jobSetMsg("%s: %u KB dalam %.1f dtk = %.0f KB/s (%.2f Mbps)%s", a == "internet" ? "Internet" : (a == "" || a == "pi") ? "Pi" : "URL",
+            (unsigned)(got / 1024), sec, got / 1024.0f / sec, got * 8 / 1e6f / sec, part ? " (tidak lengkap)" : "");
+}
+
+// Hitung bilangan prima sampai N dengan pembagian percobaan (uji kecepatan CPU, tanpa RAM tambahan)
+void jobPrime(const String &arg) {
+  long nl = arg.toInt();
+  if (nl < 10 || nl > 10000000) {
+    jobSetMsg("Parameter: batas atas N (10 - 10000000), mis. 100000");
+    return;
+  }
+  uint32_t N = (uint32_t)nl;
+  uint32_t count = N >= 2 ? 1 : 0, lastP = 2;
+  int64_t t0 = esp_timer_get_time();
+  uint32_t x = 3;
+  for (; x <= N && !jobCancel; x += 2) {
+    bool pr = true;
+    for (uint32_t d = 3; d * d <= x; d += 2) {
+      if (x % d == 0) {
+        pr = false;
+        break;
+      }
+    }
+    if (pr) {
+      count++;
+      lastP = x;
+    }
+    if ((x & 0x3FFF) == 1) {  // tiap ~8000 bilangan ganjil: progres + beri giliran
+      jobPct = (int)((uint64_t)x * 100 / N);
+      jobSetMsg("Sampai %u: %u prima ditemukan", (unsigned)x, (unsigned)count);
+      vTaskDelay(1);
+    }
+  }
+  double sec = (esp_timer_get_time() - t0) / 1e6;
+  if (sec < 1e-6) sec = 1e-6;
+  jobPct = 100;
+  uint32_t upto = x > N ? N : x;
+  jobSetMsg("%u bilangan prima sampai %u%s (terbesar %u), %.2f dtk, %.0f bilangan diperiksa per detik", (unsigned)count,
+            (unsigned)upto, jobCancel ? " (dihentikan)" : "", (unsigned)lastP, sec, upto / sec);
+}
+
 const JobDef JOBS[] = {
     {"matmul", "Benchmark perkalian matriks",
      "Mengalikan dua matriks float acak berukuran NxN berulang kali dan mengukur kecepatan hitung (MFLOPS). "
@@ -1950,6 +2060,14 @@ const JobDef JOBS[] = {
     {"latency", "Latensi internet",
      "Mengukur waktu sambung ke 1.1.1.1 beberapa kali lewat WiFi sumber. Parameter: jumlah percobaan (1-20).", "5",
      jobLatency},
+    {"speed", "Tes kecepatan unduh",
+     "Mengunduh file dan mengukur kecepatan. Parameter: pi (firmware dari server update di Pi, uji jaringan lokal/rantai), "
+     "internet (file uji 1 MB dari speedtest.tele2.net), atau URL http:// sendiri.",
+     "pi", jobSpeed},
+    {"prime", "Hitung bilangan prima",
+     "Menghitung banyaknya bilangan prima dari 2 sampai N dengan pembagian percobaan (uji kecepatan CPU). "
+     "Parameter: N (10 - 10000000), mis. 100000.",
+     "100000", jobPrime},
 };
 
 void jobTask(void *) {

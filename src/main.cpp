@@ -47,6 +47,8 @@
 #include <esp_timer.h>
 #include <lwip/netif.h>
 #include <lwip/pbuf.h>
+#include <lwip/etharp.h>
+#include <lwip/tcpip.h>
 #include <stdarg.h>
 #include <nvs.h>
 #include <time.h>
@@ -498,6 +500,78 @@ void hookStaCounters() {
   cntHooked = true;
 }
 
+// ---------- Klien hotspot: IP, hostname DHCP, nama buatan pengguna ----------
+// esp_netif_dhcps_get_clients_by_mac() hanya tahu sewa DHCP yang dibuat sejak server DHCP terakhir dinyalakan.
+// softAPConfig() (mis. saat DNS berubah karena pindah ke WiFi sumber lain) menyalakan ulang server DHCP,
+// daftar sewanya kosong, padahal klien tetap memakai IP lama -> IP tampil "-". Karena itu IP juga dicatat
+// dari event "IP diberikan ke klien" (sekalian hostname dari DHCP option 12) dan dicari di tabel ARP lwIP.
+#define CLI_CACHE 12
+#define CLI_NAME_MAX 24
+struct CliInfo {
+  uint8_t mac[6];
+  uint32_t ip;
+  char host[33];
+};
+static CliInfo cliCache[CLI_CACHE];
+static uint8_t cliNext = 0;
+static portMUX_TYPE cliMux = portMUX_INITIALIZER_UNLOCKED;
+
+static void cliRemember(const uint8_t *mac, uint32_t ip, const char *host) {
+  portENTER_CRITICAL(&cliMux);
+  int k = -1;
+  for (int i = 0; i < CLI_CACHE; i++)
+    if (!memcmp(cliCache[i].mac, mac, 6)) { k = i; break; }
+  if (k < 0) {
+    k = cliNext;
+    cliNext = (cliNext + 1) % CLI_CACHE;
+    memcpy(cliCache[k].mac, mac, 6);
+    cliCache[k].ip = 0;
+    cliCache[k].host[0] = 0;
+  }
+  if (ip) cliCache[k].ip = ip;
+  if (host && host[0]) strlcpy(cliCache[k].host, host, sizeof(cliCache[k].host));
+  portEXIT_CRITICAL(&cliMux);
+}
+
+static uint32_t cliLookup(const uint8_t *mac, char *host, size_t hostLen) {
+  uint32_t ip = 0;
+  host[0] = 0;
+  portENTER_CRITICAL(&cliMux);
+  for (int i = 0; i < CLI_CACHE; i++)
+    if (!memcmp(cliCache[i].mac, mac, 6)) {
+      ip = cliCache[i].ip;
+      strlcpy(host, cliCache[i].host, hostLen);
+      break;
+    }
+  portEXIT_CRITICAL(&cliMux);
+  return ip;
+}
+
+// Cari IP klien di tabel ARP lwIP (hanya entri milik antarmuka hotspot)
+static uint32_t arpLookup(struct netif *apn, const uint8_t *mac) {
+  uint32_t found = 0;
+  if (!apn) return 0;
+#if LWIP_TCPIP_CORE_LOCKING
+  LOCK_TCPIP_CORE();
+#endif
+  for (size_t i = 0; i < ARP_TABLE_SIZE && !found; i++) {
+    ip4_addr_t *ip;
+    struct netif *nf;
+    struct eth_addr *ea;
+    if (etharp_get_entry(i, &ip, &nf, &ea) && nf == apn && ea && ip && !memcmp(ea->addr, mac, 6)) found = ip->addr;
+  }
+#if LWIP_TCPIP_CORE_LOCKING
+  UNLOCK_TCPIP_CORE();
+#endif
+  return found;
+}
+
+String cliKey(const uint8_t *m) {
+  char k[13];
+  snprintf(k, sizeof(k), "%02x%02x%02x%02x%02x%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+  return String(k);
+}
+
 void onWiFiEvent(arduino_event_id_t event, arduino_event_info_t info) {
   switch (event) {
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
@@ -514,6 +588,13 @@ void onWiFiEvent(arduino_event_id_t event, arduino_event_info_t info) {
     case ARDUINO_EVENT_WIFI_AP_STADISCONNECTED:
       Log.println("[AP] Klien keluar");
       break;
+    case ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED: {
+      const auto &a = info.wifi_ap_staipassigned;
+      cliRemember(a.mac, a.ip.addr, a.hostname);
+      Log.printf("[AP] Klien %s dapat IP %s%s%s\n", cliKey(a.mac).c_str(), IPAddress(a.ip.addr).toString().c_str(),
+                 a.hostname[0] ? " - " : "", a.hostname);
+      break;
+    }
     default:
       break;
   }
@@ -1149,7 +1230,7 @@ void updateLed() {
   "input{width:100%;box-sizing:border-box;padding:9px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:1em}" \
   "input[type=checkbox]{width:auto;margin-right:8px}" \
   "select{width:100%;padding:9px;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;font-size:1em}" \
-  ".cl td{font-size:.85em;font-family:monospace}" \
+  ".cl td{font-size:.85em;font-family:monospace}.cl a.cn{color:inherit;text-decoration:none;font-family:system-ui,sans-serif}.cl small{opacity:.7}" \
   "input.tg{border-color:#2563eb}" \
   "button{margin-top:12px;padding:10px 14px;border:0;border-radius:6px;background:#2563eb;color:#fff;font-size:1em}" \
   "button.sec{background:#475569}button.dng{background:#b91c1c}button:disabled{opacity:.6}" \
@@ -1373,7 +1454,7 @@ Kalau firmware baru tidak sehat dalam 3 kali boot, unit otomatis kembali ke firm
 <details class="card" id="d_dev"><summary>🔌 Perangkat</summary>
 <form method="post" action="/reboot" style="display:inline" onsubmit="event.preventDefault();ask('&#128260;','Restart unit?','Hotspot mati sebentar (sekitar 15 detik). Klien akan tersambung lagi otomatis.','Restart').then(o=>o&&this.submit())"><input type="hidden" name="csrf" value="%CSRF%"><button class="sec">Restart</button></form>
 <form method="post" action="/reset" style="display:inline" onsubmit="event.preventDefault();ask('&#9888;&#65039;','Reset pabrik?','Semua pengaturan (WiFi sumber, hotspot, password admin) dihapus dan kembali ke bawaan. Tindakan ini tidak bisa dibatalkan.','Reset',1).then(o=>o&&this.submit())"><input type="hidden" name="csrf" value="%CSRF%"><button class="dng">Reset pabrik</button></form>
-</details></main><nav><a href="#" id="t_home" onclick="tab('home');return false"><b>🏠</b>Dashboard</a><a href="#" id="t_pantau" onclick="tab('pantau');return false"><b>📊</b>Pantau</a><a href="#" id="t_alat" onclick="tab('alat');return false"><b>🧮</b>Alat</a><a href="#" id="t_atur" onclick="tab('atur');return false"><b>⚙️</b>Pengaturan</a><a href="#" id="t_sistem" onclick="tab('sistem');return false"><b>🛠️</b>Sistem</a></nav><div id="toast"></div><div id="mdl" onclick="if(event.target==this)mdlEnd(false)"><div class="mb"><div class="mi" id="m_i"></div><h3 id="m_t"></h3><p id="m_m"></p>
+</details></main><nav><a href="#" id="t_home" onclick="tab('home');return false"><b>🏠</b>Dashboard</a><a href="#" id="t_pantau" onclick="tab('pantau');return false"><b>📊</b>Pantau</a><a href="#" id="t_alat" onclick="tab('alat');return false"><b>🧮</b>Alat</a><a href="#" id="t_atur" onclick="tab('atur');return false"><b>⚙️</b>Pengaturan</a><a href="#" id="t_sistem" onclick="tab('sistem');return false"><b>🛠️</b>Sistem</a></nav><div id="toast"></div><div id="mdl" onclick="if(event.target==this)mdlEnd(false)"><div class="mb"><div class="mi" id="m_i"></div><h3 id="m_t"></h3><p id="m_m"></p><input id="m_v" maxlength="24" style="display:none;margin-top:12px" onkeydown="if(event.key=='Enter')mdlEnd(true)">
 <div class="mbt"><button type="button" class="sec" id="m_n" onclick="mdlEnd(false)">Batal</button><button type="button" id="m_y" onclick="mdlEnd(true)">Oke</button></div></div></div><script>
 const CSRF='%CSRF%';const $=id=>document.getElementById(id);
 function e(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -1396,7 +1477,9 @@ r.push(['IP di jaringan sumber',j.sta?j.sta_ip:'-'],['IP hotspot (panel)',j.ap_i
 $('inf').innerHTML=r.map(x=>'<tr><td>'+x[0]+'</td><td>'+x[1]+'</td></tr>').join('');
 $('uu').innerHTML=j.upd_url?e(j.upd_url)+' <small>('+e(j.upd_via)+')</small>':'<small>belum ditemukan</small>';
 $('ur').innerHTML=e(j.pull_msg)+(j.pull_st=='dl'?' '+j.pull_pct+'%':'')+(j.pull_age>=0?' <small>('+fmt(j.pull_age)+' lalu)</small>':'');
-$('cl').innerHTML=j.cl.length?'<tr><td>MAC</td><td>IP</td><td>Sinyal</td></tr>'+j.cl.map(c=>'<tr><td>'+c.m+'</td><td>'+(c.i||'-')+'</td><td>'+c.r+' dBm</td></tr>').join(''):'<tr><td>Belum ada klien</td></tr>'}catch(x){}}
+$('cl').innerHTML=j.cl.length?'<tr><td>Perangkat</td><td>IP</td><td>Sinyal</td></tr>'+j.cl.map(c=>'<tr><td><a href="#" class="cn" data-m="'+c.m+'" data-n="'+e(c.n||'')+'" onclick="clName(this);return false">'+(c.n?'<b>'+e(c.n)+'</b>':c.h?e(c.h):'<i>beri nama</i>')+' &#9999;&#65039;</a><br><small>'+c.m+'</small></td><td>'+(c.i||'-')+'</td><td>'+c.r+' dBm</td></tr>').join(''):'<tr><td>Belum ada klien</td></tr>'}catch(x){}}
+async function clName(a){const m=a.dataset.m;if(!await ask('&#9999;&#65039;','Nama perangkat',m+' - kosongkan lalu Simpan untuk menghapus nama.','Simpan',0,a.dataset.n))return;
+try{const r=await fetch('/clname',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:'mac='+encodeURIComponent(m)+'&nama='+encodeURIComponent($('m_v').value.trim())});const t=await r.text();if(!r.ok)throw t;toast('Nama disimpan');st()}catch(x){toast(typeof x=='string'?x:'Gagal menyimpan',1)}}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function scan(){const b=$('sb');b.disabled=true;b.textContent='Memindai...';$('sl').innerHTML='';
 try{let j=await(await fetch('/scan?start=1')).json();
@@ -1446,7 +1529,8 @@ else{const t=ts12(n);$('dtime').innerHTML=seg7(t.slice(0,8))+'<small>'+t.slice(9
 $('ddate').textContent=new Date(n+8*3600e3).toLocaleDateString('id-ID',{timeZone:'UTC',weekday:'long',day:'numeric',month:'long',year:'numeric'})}}
 sbTick();setInterval(sbTick,5000);setInterval(clkDraw,1000);
 // Kotak konfirmasi di dalam panel (pengganti confirm() bawaan browser)
-let mRes=null;function ask(ic,t,m,ok,dng){$('m_i').innerHTML=ic;$('m_t').textContent=t;$('m_m').textContent=m;
+let mRes=null;function ask(ic,t,m,ok,dng,inp){$('m_i').innerHTML=ic;$('m_t').textContent=t;$('m_m').textContent=m;
+const mv=$('m_v');mv.style.display=inp===undefined?'none':'block';if(inp!==undefined){mv.value=inp;setTimeout(()=>mv.focus(),60)}
 $('m_y').textContent=ok||'Oke';$('m_y').className=dng?'dng':'';$('mdl').classList.add('on');
 return new Promise(r=>mRes=r)}
 function mdlEnd(v){$('mdl').classList.remove('on');if(mRes){const r=mRes;mRes=null;r(v)}}
@@ -1733,7 +1817,8 @@ String resetReasonStr() {
   }
 }
 
-// Daftar klien hotspot: MAC, IP (dari DHCP), RSSI
+// Daftar klien hotspot: MAC, IP, RSSI, hostname DHCP (h), nama buatan pengguna (n).
+// IP dicari berurutan: sewa DHCP aktif -> catatan event IP -> tabel ARP.
 String clientsJson() {
   wifi_sta_list_t list;
   String j = "[";
@@ -1746,16 +1831,52 @@ String clientsJson() {
   }
   esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
   if (ap && n) esp_netif_dhcps_get_clients_by_mac(ap, n, pairs);
+  struct netif *apn = ap ? (struct netif *)esp_netif_get_netif_impl(ap) : nullptr;
+  Preferences np;
+  bool npOk = n && np.begin("cln", false);
   for (int i = 0; i < n; i++) {
-    char mac[18];
+    char mac[18], host[33];
     const uint8_t *m = list.sta[i].mac;
     snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+    uint32_t ip = pairs[i].ip.addr;
+    uint32_t cached = cliLookup(m, host, sizeof(host));
+    if (!ip) ip = cached;
+    if (!ip) ip = arpLookup(apn, m);
+    if (ip && ip != cached) cliRemember(m, ip, nullptr);
+    String nm = npOk ? np.getString(cliKey(m).c_str(), "") : String("");
     if (i) j += ",";
-    j += "{\"m\":\"" + String(mac) + "\",\"i\":\"" +
-         (pairs[i].ip.addr ? IPAddress(pairs[i].ip.addr).toString() : String("")) +
-         "\",\"r\":" + String(list.sta[i].rssi) + "}";
+    j += "{\"m\":\"" + String(mac) + "\",\"i\":\"" + (ip ? IPAddress(ip).toString() : String("")) +
+         "\",\"r\":" + String(list.sta[i].rssi) + ",\"h\":\"" + String(host) + "\",\"n\":\"" + nm + "\"}";
   }
+  if (npOk) np.end();
   return j + "]";
+}
+
+// Simpan/hapus nama klien (per MAC) di NVS namespace "cln". Nama kosong = hapus.
+void handleClientName() {
+  if (!checkReady() || !checkCsrf()) return;
+  String mac = server.arg("mac");
+  mac.replace(":", "");
+  mac.toLowerCase();
+  bool ok = mac.length() == 12;
+  for (unsigned i = 0; ok && i < mac.length(); i++) ok = isxdigit((unsigned char)mac[i]);
+  if (!ok) return server.send(400, "text/plain; charset=utf-8", "MAC tidak valid");
+  String nm = server.arg("nama");
+  nm.trim();
+  if (nm.length() > CLI_NAME_MAX)
+    return server.send(400, "text/plain; charset=utf-8", "Nama maksimal " + String(CLI_NAME_MAX) + " karakter");
+  for (unsigned i = 0; i < nm.length(); i++) {
+    unsigned char c = nm[i];
+    if (c < 32 || c == 127 || c == '"' || c == '\\' || c == '<' || c == '>')
+      return server.send(400, "text/plain; charset=utf-8", "Nama tidak boleh memuat tanda \" \\ < >");
+  }
+  Preferences np;
+  if (!np.begin("cln", false)) return server.send(500, "text/plain; charset=utf-8", "Gagal membuka penyimpanan");
+  bool done = nm.length() ? np.putString(mac.c_str(), nm) > 0 : (np.remove(mac.c_str()), true);
+  np.end();
+  if (!done) return server.send(500, "text/plain; charset=utf-8", "Gagal menyimpan (penyimpanan penuh?)");
+  Log.printf("[AP] Nama klien %s -> %s\n", mac.c_str(), nm.length() ? nm.c_str() : "(dihapus)");
+  server.send(200, "text/plain; charset=utf-8", "OK");
 }
 
 void handleStatus() {
@@ -3502,6 +3623,7 @@ void startWeb() {
   server.on("/", HTTP_GET, handleRoot);
   server.on("/setpass", HTTP_POST, handleSetPass);
   server.on("/status", HTTP_GET, handleStatus);
+  server.on("/clname", HTTP_POST, handleClientName);
   server.on("/scan", HTTP_GET, handleScan);
   server.on("/chain", HTTP_GET, handleChain);
   server.on("/save", HTTP_POST, handleSave);

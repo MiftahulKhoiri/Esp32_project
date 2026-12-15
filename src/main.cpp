@@ -34,6 +34,7 @@
 #include <esp_partition.h>
 #include <esp_mac.h>
 #include <ESPmDNS.h>
+#include <mdns.h>
 #include <esp_wifi.h>
 #include <esp_netif.h>
 #include <SHA2Builder.h>
@@ -1396,7 +1397,7 @@ Kosongkan SSID untuk menghapus sumber.</small>
 <label>Password</label><input form="fset" name="p3" type="password" maxlength="64" autocomplete="new-password">
 <button type="button" class="sec" id="sb" onclick="scan()">Pindai jaringan</button>
 <div><small>Klik nama jaringan untuk mengisi kolom SSID yang terakhir dipilih (bergaris biru).</small></div><div id="sl"></div>
-<button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
+<button type="submit" form="fset">&#128190; Simpan</button></details>
 <details class="card" id="d_hs"><summary>📡 Hotspot</summary>
 <label>Nama hotspot</label><input form="fset" name="ap_ssid" value="%AP_SSID%" maxlength="32" required>
 <label>Password hotspot <small>(min. 8 karakter, kosongkan = tetap)</small></label>
@@ -1413,7 +1414,8 @@ Kosongkan SSID untuk menghapus sumber.</small>
 <small>Unit hanya tersambung ke WiFi sumber untuk mining. Klien dan unit di belakangnya putus. Panel dibuka dari jaringan
 sumber (alamat ditampilkan saat dicentang). Kalau sumber putus 3 menit, hotspot darurat menyala; tombol BOOT 5 detik
 mengembalikan pengaturan pabrik.</small></label>
-<button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
+<small>&#128260; Nama, password, IP hotspot, maksimal klien, dan mode khusus mining baru berlaku setelah unit restart (otomatis saat disimpan). Pengaturan lain langsung berlaku.</small>
+<button type="submit" form="fset">&#128190; Simpan</button></details>
 <details class="card" id="d_wd"><summary>🛡️ Watchdog internet</summary>
 <small>Internet dicek dengan menyambung ke 1.1.1.1 / 8.8.8.8. Kalau putus, pemulihan bertahap. Isi 0 untuk mematikan satu tahap.
 Jeda restart berlipat (x2, x4, x8) kalau internet tetap putus, supaya unit tidak restart terus saat sumber utama memang mati.</small>
@@ -1421,19 +1423,19 @@ Jeda restart berlipat (x2, x4, x8) kalau internet tetap putus, supaya unit tidak
 <label>Sambung ulang sumber setelah putus (menit)</label><input form="fset" name="wd_rc" type="number" min="0" max="1440" value="%WD_RC%" required>
 <label>Pindah ke sumber cadangan setelah (menit)</label><input form="fset" name="wd_sw" type="number" min="0" max="1440" value="%WD_SW%" required>
 <label>Restart setelah (menit)</label><input form="fset" name="wd_rs" type="number" min="0" max="1440" value="%WD_RS%" required>
-<button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
+<button type="submit" form="fset">&#128190; Simpan</button></details>
 <details class="card" id="d_us"><summary>🖥️ Server update</summary>
 <label>URL server update manual <small>(kosongkan = cari otomatis lewat mDNS / unit di atas; isi mis. http://192.168.43.10:8070 kalau pencarian gagal)</small></label>
 <input form="fset" name="upd_url" value="%UPD_URL%" maxlength="100" autocomplete="off" inputmode="url">
 <label>Cek &amp; pasang otomatis tiap (jam, 0 = hanya manual)</label>
 <input form="fset" name="upd_auto" type="number" min="0" max="720" value="%UPD_AUTO%" required>
-<button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
+<button type="submit" form="fset">&#128190; Simpan</button></details>
 <details class="card" id="d_sec"><summary>🔐 Keamanan</summary>
 <label>Password admin baru <small>(user: admin, min. 8 karakter, kosongkan = tetap)</small></label>
 <input form="fset" name="admin_pass" type="password" maxlength="63" autocomplete="new-password">
 <label><input form="fset" type="checkbox" name="ap_only" value="1" %AP_ONLY%>Panel hanya bisa dibuka dari sisi hotspot
 <small>(dari jaringan sumber ditolak; unit di belakang rantai tetap bisa diatur lewat hotspot unit berikutnya)</small></label>
-<button type="submit" form="fset">&#128190; Simpan &amp; restart</button></details>
+<button type="submit" form="fset">&#128190; Simpan</button></details>
 <details class="card" id="d_tp"><summary>🎨 Tampilan</summary>
 <label>Tema</label><div class="tsel"><button type="button" class="sec" id="th_l" onclick="theme('l')">&#9728;&#65039; Terang</button><button type="button" class="sec" id="th_d" onclick="theme('d')">&#127769; Gelap</button></div>
 <small>Pilihan tema disimpan di browser HP ini saja.</small></details>
@@ -1606,7 +1608,15 @@ const t=await r.text();r.status==200?toast(t+' \u2713'):toast(t,1)}catch(x){toas
 function tkRun(){$('d_log').open=true;lgTick();tkPost('id='+encodeURIComponent($('tk').value)+'&arg='+encodeURIComponent($('ta').value))}
 function tkStop(){tkPost('stop=1')}
 function saveOpen(){try{localStorage.setItem('esp_open',JSON.stringify([...document.querySelectorAll('details.card')].filter(d=>d.open).map(d=>d.id)))}catch(x){}}
-$('fset').addEventListener('submit',()=>toast('Menyimpan... unit akan restart'));
+$('fset').addEventListener('submit',async e=>{e.preventDefault();const f=e.target,bs=document.querySelectorAll('button[form=fset]');
+const b=new URLSearchParams(new FormData(f));b.set('ajax','1');bs.forEach(x=>x.disabled=true);toast('Menyimpan...');
+try{const r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b});
+const ct=r.headers.get('Content-Type')||'';if(!ct.includes('json')){const h=await r.text();document.open();document.write(h);document.close();return}
+const j=await r.json();if(!j.ok){toast(j.msg||'Gagal menyimpan',1);return}
+document.querySelectorAll('input[form=fset][type=password]').forEach(x=>x.value='');
+if(j.relogin){await ask('&#128272;','Password admin diganti','Tersimpan ✓ Panel dimuat ulang. Masuk lagi dengan user admin dan password yang baru.','OK');location.reload();return}
+toast(j.src?'Tersimpan ✓ WiFi sumber disambung ulang':'Tersimpan ✓');if(typeof st=='function')st()}
+catch(x){toast('Gagal menghubungi unit',1)}finally{bs.forEach(x=>x.disabled=false)}});
 document.querySelectorAll('details.card').forEach(d=>d.addEventListener('toggle',()=>{saveOpen();if(!d.open)return;
 if(d.id=='d_st'||d.id=='d_cl'||d.id=='d_up'||d.id=='d_inf')st();if(d.id=='d_lv')lvTick();if(d.id=='d_log')lgTick();if(d.id=='d_tk'||d.id=='d_th')tkTick();if(d.id=='d_pool')poolLinks();if(d.id=='d_wal')wLoad()}));
 let WAL=null;
@@ -2008,6 +2018,12 @@ void handleUpdSrv() {
   server.send(200, "text/plain", u);
 }
 
+// Kegagalan validasi Simpan: JSON untuk panel (fetch), halaman pesan untuk form biasa
+void saveFail(const String &m) {
+  if (server.hasArg("ajax")) server.send(400, "application/json", "{\"ok\":0,\"msg\":\"" + jsonEsc(m) + "\"}");
+  else sendMsg("Gagal", m, 0);
+}
+
 void handleSave() {
   if (!checkReady() || !checkCsrf()) return;
   String ss[MAX_SRC], sp[MAX_SRC];
@@ -2036,39 +2052,37 @@ void handleSave() {
   apIpS.trim();
   apSsid.trim();
 
-  if (!apSsid.length() || apSsid.length() > 32) return sendMsg("Gagal", "Nama hotspot harus 1-32 karakter.", 0);
+  if (!apSsid.length() || apSsid.length() > 32) return saveFail("Nama hotspot harus 1-32 karakter.");
   if (apPass.length() && (apPass.length() < 8 || apPass.length() > 63))
-    return sendMsg("Gagal", "Password hotspot harus 8-63 karakter.", 0);
+    return saveFail("Password hotspot harus 8-63 karakter.");
   if (adminPass.length() && (adminPass.length() < 8 || adminPass == DEF_ADMIN_PASS))
-    return sendMsg("Gagal", "Password admin minimal 8 karakter dan bukan password bawaan.", 0);
-  if (maxCli < 1 || maxCli > MAX_CLI_LIMIT) return sendMsg("Gagal", "Maksimal klien harus 1-10.", 0);
-  if (txPow < 8 || txPow > 84) return sendMsg("Gagal", "Daya pancar tidak valid.", 0);
+    return saveFail("Password admin minimal 8 karakter dan bukan password bawaan.");
+  if (maxCli < 1 || maxCli > MAX_CLI_LIMIT) return saveFail("Maksimal klien harus 1-10.");
+  if (txPow < 8 || txPow > 84) return saveFail("Daya pancar tidak valid.");
   if (wdInt < 0 || wdInt > 3600 || (wdInt > 0 && wdInt < 10))
-    return sendMsg("Gagal", "Interval cek internet 10-3600 detik, atau 0 untuk mematikan.", 0);
+    return saveFail("Interval cek internet 10-3600 detik, atau 0 untuk mematikan.");
   if (wdRc < 0 || wdRc > 1440 || wdSw < 0 || wdSw > 1440 || wdRs < 0 || wdRs > 1440)
-    return sendMsg("Gagal", "Waktu tahap watchdog harus 0-1440 menit.", 0);
+    return saveFail("Waktu tahap watchdog harus 0-1440 menit.");
   if (updUrl.length() && (!updUrl.startsWith("http://") || updUrl.length() > 100 || updUrl.indexOf(' ') >= 0))
-    return sendMsg("Gagal", "URL server update harus diawali http:// (mis. http://192.168.43.10:8070).", 0);
-  if (updAuto < 0 || updAuto > 720) return sendMsg("Gagal", "Interval update otomatis 0-720 jam.", 0);
+    return saveFail("URL server update harus diawali http:// (mis. http://192.168.43.10:8070).");
+  if (updAuto < 0 || updAuto > 720) return saveFail("Interval update otomatis 0-720 jam.");
   if (unitName.length() && !validUnitName(unitName))
-    return sendMsg("Gagal", "Nama unit hanya boleh huruf kecil, angka, dan minus (1-32 karakter, tidak diawali/diakhiri minus).", 0);
+    return saveFail("Nama unit hanya boleh huruf kecil, angka, dan minus (1-32 karakter, tidak diawali/diakhiri minus).");
   for (int i = 0; i < MAX_SRC; i++) {
-    if (ss[i].length() > 32) return sendMsg("Gagal", "SSID sumber " + String(i + 1) + " maksimal 32 karakter.", 0);
+    if (ss[i].length() > 32) return saveFail("SSID sumber " + String(i + 1) + " maksimal 32 karakter.");
     if (sp[i].length() && sp[i].length() < 8)
-      return sendMsg("Gagal", "Password WiFi sumber " + String(i + 1) + " minimal 8 karakter.", 0);
+      return saveFail("Password WiFi sumber " + String(i + 1) + " minimal 8 karakter.");
     if (ss[i].length() && ss[i] == apSsid)
-      return sendMsg("Gagal", "Sumber " + String(i + 1) + " sama dengan nama hotspot unit ini sendiri.", 0);
+      return saveFail("Sumber " + String(i + 1) + " sama dengan nama hotspot unit ini sendiri.");
     for (int k = 0; k < i; k++)
       if (ss[i].length() && ss[i] == ss[k])
-        return sendMsg("Gagal", "SSID \"" + htmlEsc(ss[i]) + "\" diisi lebih dari sekali.", 0);
+        return saveFail("SSID \"" + ss[i] + "\" diisi lebih dari sekali.");
   }
   IPAddress newAp = apIp();
   if (apIpS.length()) {
     if (!newAp.fromString(apIpS) || !isPrivateIp(newAp) || newAp[3] == 0 || newAp[3] == 255)
-      return sendMsg("Gagal",
-                     "IP hotspot tidak valid. Pakai IP privat (10.x.x.x, 172.16-31.x.x, atau 192.168.x.x) "
-                     "dengan angka terakhir 1-254.",
-                     0);
+      return saveFail("IP hotspot tidak valid. Pakai IP privat (10.x.x.x, 172.16-31.x.x, atau 192.168.x.x) "
+                     "dengan angka terakhir 1-254.");
   }
 
   // Password: SSID baru -> pakai yang diisi (kosong = jaringan terbuka); SSID sama -> kosong = tetap
@@ -2085,6 +2099,19 @@ void handleSave() {
     newP[n] = pass;
     n++;  // dirapatkan: sumber kosong di tengah dilewati
   }
+  // Bandingkan dengan pengaturan lama: hanya restart kalau memang perlu
+  bool srcChanged = false;
+  for (int i = 0; i < MAX_SRC; i++)
+    if (cfg.srcSsid[i] != newS[i] || cfg.srcPass[i] != newP[i]) srcChanged = true;
+  bool oldMine = cfg.mineOnly && hasSrc();
+  bool newMine = mineOnly && n > 0;
+  bool needRestart = apSsid != cfg.apSsid || (apPass.length() && apPass != cfg.apPass) ||
+                     (uint32_t)newAp != cfg.apIpU || (uint8_t)maxCli != cfg.maxCli || oldMine != newMine;
+  bool nameChanged = unitName != cfg.unitName;
+  bool txChanged = (uint8_t)txPow != cfg.txPow;
+  bool passChanged = adminPass.length() && adminPass != cfg.adminPass;
+  bool wdChanged = wdInt != (long)cfg.wdInt || wdRc != (long)cfg.wdRc || wdSw != (long)cfg.wdSw || wdRs != (long)cfg.wdRs;
+
   for (int i = 0; i < MAX_SRC; i++) {
     cfg.srcSsid[i] = newS[i];
     cfg.srcPass[i] = newP[i];
@@ -2106,14 +2133,67 @@ void handleSave() {
   cfg.updAuto = updAuto;
   saveConfig();
 
-  if (cfg.mineOnly && hasSrc())
-    sendMsg("Tersimpan", "ESP32 akan restart dalam mode khusus mining (hotspot mati). Buka panel dari jaringan sumber: <b>http://" +
-                             WiFi.localIP().toString() + "</b> atau <b>http://" + htmlEsc(hostName()) +
-                             ".local</b>. Kalau sumber putus 3 menit, hotspot darurat menyala.", 0);
-  else
-    sendMsg("Tersimpan", "ESP32 akan restart. Sambungkan lagi ke hotspot <b>" + htmlEsc(cfg.apSsid) +
-                             "</b>, lalu buka <b>" + panelUrl() + "</b>.", 15);
-  restartAt = millis() + 1500;
+  if (needRestart) {
+    Log.println("[CFG] Pengaturan disimpan, perlu restart (hotspot/mode berubah)");
+    if (cfg.mineOnly && hasSrc())
+      sendMsg("Tersimpan", "ESP32 akan restart dalam mode khusus mining (hotspot mati). Buka panel dari jaringan sumber: <b>http://" +
+                               WiFi.localIP().toString() + "</b> atau <b>http://" + htmlEsc(hostName()) +
+                               ".local</b>. Kalau sumber putus 3 menit, hotspot darurat menyala.", 0);
+    else
+      sendMsg("Tersimpan", "ESP32 akan restart. Sambungkan lagi ke hotspot <b>" + htmlEsc(cfg.apSsid) +
+                               "</b>, lalu buka <b>" + panelUrl() + "</b>.", 15);
+    restartAt = millis() + 1500;
+    return;
+  }
+
+  // Langsung berlaku tanpa restart
+  String done;
+  if (txChanged) {
+    WiFi.setTxPower((wifi_power_t)cfg.txPow);
+    done += ", daya pancar";
+  }
+  if (nameChanged) {
+    WiFi.setHostname(hostName().c_str());      // dipakai saat sambung berikutnya
+    WiFi.STA.setHostname(hostName().c_str());  // hostname DHCP di sisi sumber (perpanjangan sewa berikutnya)
+    mdns_hostname_set(hostName().c_str());     // aman dipanggil saat task lain sedang query mDNS
+    Log.printf("[mDNS] Nama baru: http://%s.local\n", hostName().c_str());
+    done += ", nama unit";
+  }
+  if (wdChanged) {
+    wdStage = 0;
+    done += ", watchdog";
+  }
+  bool reconnect = false;
+  if (srcChanged) {
+    for (int i = 0; i < MAX_SRC; i++) loopUntil[i] = failUntil[i] = 0;
+    // Tetap di sumber yang sedang dipakai kalau masih ada di daftar dengan password sama
+    int keep = -1;
+    if (staUp && curSrc >= 0 && WiFi.status() == WL_CONNECTED) {
+      String curS = WiFi.SSID();
+      for (int i = 0; i < n; i++)
+        if (cfg.srcSsid[i] == curS && cfg.srcPass[i] == WiFi.psk()) { keep = i; break; }
+    }
+    if (keep >= 0) {
+      curSrc = keep;
+      lastPrimaryCheck = millis() - PRIMARY_CHECK_MS + 5000;  // segera cek sumber yang lebih utama
+      Log.printf("[STA] Daftar sumber diubah, tetap di \"%s\" (sumber %d)\n", cfg.srcSsid[keep].c_str(), keep + 1);
+    } else if (n > 0) {
+      Log.println("[STA] Daftar sumber diubah, sambung ulang");
+      connectSrc(firstSrc());
+      reconnect = true;
+    } else {
+      WiFi.disconnect(false, false);
+      connectSrc(-1);
+      Log.println("[STA] Semua WiFi sumber dihapus");
+    }
+    done += ", WiFi sumber";
+  }
+  if (passChanged) done += ", password admin";
+  Log.printf("[CFG] Pengaturan disimpan tanpa restart%s\n", done.c_str());
+
+  server.send(200, "application/json",
+              String("{\"ok\":1,\"restart\":0,\"relogin\":") + (passChanged ? "1" : "0") + ",\"src\":" +
+                  (reconnect ? "1" : "0") + "}");
 }
 
 // ---------- OTA: unggah ----------

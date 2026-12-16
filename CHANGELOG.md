@@ -3,6 +3,12 @@
 Setiap versi diterbitkan ke server update di Pi dengan `tools/ota_publish.sh`. Nomor lengkapnya `BASE_VERSION+hash git`.
 Semua versi diuji dulu di satu unit sebelum dipasang ke unit lain.
 
+## v2.8 — Pilih WiFi sumber dengan sinyal terkuat (16 Des 2026)
+
+| Versi | Commit | Perubahan |
+|---|---|---|
+| 2.8.0 | tag `v2.8.0` | Pilihan **Cara memilih sumber** di Pengaturan → WiFi sumber: *Urutan prioritas* (bawaan, perilaku lama) atau *Sinyal terkuat*. Mode sinyal terkuat memindai dulu saat mulai/sumber hilang lalu menyambung ke sumber terdaftar dengan RSSI terbaik; saat tersambung sinyal dibandingkan tiap 3 menit dan unit pindah hanya kalau sumber lain lebih kuat ≥ 8 dB (dan ≥ -80 dBm) pada 2 cek berturut-turut. Pencegahan loop rantai tetap berlaku. Mengganti mode berlaku tanpa restart. Status menampilkan "sinyal terkuat". |
+
 ## v2.7 — Kesulitan otomatis + hadiah dibagi sesuai kerja (14 Des 2026)
 
 | Versi | Commit | Perubahan |

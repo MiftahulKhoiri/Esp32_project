@@ -10,6 +10,7 @@
 // - Update firmware lewat web (OTA) dengan rollback otomatis kalau firmware baru tidak sehat
 //     panel -> "Update firmware", atau skrip ~/esp32-tools/ota_update.sh di Pi
 // - Sampai 3 WiFi sumber berurutan prioritas, pindah otomatis, kembali ke sumber utama kalau muncul lagi
+//   (atau mode "sinyal terkuat": pakai sumber terdaftar dengan RSSI terbaik, pindah hanya kalau jauh lebih kuat)
 // - Cegah loop: unit tidak mau tersambung ke unit yang (lewat rantai) tersambung ke dirinya sendiri
 // - Pemindaian WiFi async (panel tidak membeku)
 // - Hotspot tidak dikonfigurasi ulang setiap tersambung, hanya kalau DNS sumber berubah
@@ -194,6 +195,10 @@ LogTee Log;
 #define FAIL_BLOCK_MS (5UL * 60000UL)    // sumber yang gagal tidak dicoba lagi oleh "kembali ke utama" selama 5 menit
 #define PRIMARY_CHECK_MS (5UL * 60000UL) // saat di sumber cadangan, cek sumber utama tiap 5 menit
 #define CHAIN_REFRESH_MS 60000UL         // cek ulang rantai (deteksi loop) tiap 60 detik
+#define STRONG_CHECK_MS (3UL * 60000UL)  // mode sinyal terkuat: bandingkan sinyal sumber tiap 3 menit
+#define STRONG_SWITCH_DB 8               // mode sinyal terkuat: pindah hanya kalau sumber lain lebih kuat >= 8 dB
+#define STRONG_HITS 2                    // ... dan itu terlihat pada 2 cek berturut-turut (cegah pindah bolak-balik)
+#define STRONG_MIN_RSSI -80              // sumber lebih lemah dari ini tidak dijadikan tujuan pindah
 #define OTA_MAX_TRIES 3                  // boot gagal berturut-turut sebelum rollback
 #define OTA_CONFIRM_MS (3UL * 60000UL)   // firmware baru harus terbukti sehat dalam 3 menit
 #define OTA_HEALTHY_UPTIME 90000UL       // atau hidup stabil 90 detik dengan hotspot + loop berjalan
@@ -210,6 +215,7 @@ struct Config {
   String apSsid, apPass, adminPass;
   uint32_t apIpU;  // IP hotspot/gateway (subnet /24)
   uint8_t maxCli;
+  uint8_t srcMode; // 0 = urutan prioritas, 1 = sinyal terkuat
   bool apOnly;     // panel hanya bisa dibuka dari sisi hotspot
   bool mineOnly;   // mode khusus mining: hotspot dimatikan, panel lewat jaringan sumber
   String unitName; // hostname + nama mDNS (kosong = repeater-xxxxxx dari MAC)
@@ -256,6 +262,9 @@ unsigned long loopUntil[MAX_SRC] = {0};
 unsigned long failUntil[MAX_SRC] = {0};
 unsigned long lastPrimaryCheck = 0;
 unsigned long lastChainCheck = 0;
+bool pickPending = false;   // mode sinyal terkuat: pindai sedang berjalan untuk memilih sumber
+int8_t strongCand = -1;     // mode sinyal terkuat: kandidat sumber yang lebih kuat
+uint8_t strongHits = 0;     // berapa kali berturut-turut kandidat itu lebih kuat
 String upChain;  // rantai unit di atas kita (dari gateway), dipisah koma
 
 // Pemindaian
@@ -344,6 +353,8 @@ void loadConfig() {
   else cfg.apIpU = (uint32_t)IPAddress(10, 10, prefs.isKey("ap_net") ? prefs.getUChar("ap_net", 10) : 10, 1);
   cfg.adminPass = nvsStr(prefs, "admin_pass", DEF_ADMIN_PASS);
   cfg.maxCli = prefs.getUChar("max_cli", DEF_MAX_CLI);
+  cfg.srcMode = prefs.getUChar("src_mode", 0);
+  if (cfg.srcMode > 1) cfg.srcMode = 0;
   if (cfg.maxCli < 1 || cfg.maxCli > MAX_CLI_LIMIT) cfg.maxCli = DEF_MAX_CLI;
   cfg.apOnly = prefs.getBool("ap_only", false);
   cfg.mineOnly = prefs.getBool("mine_only", false);
@@ -369,6 +380,7 @@ void saveConfig() {
   prefs.putString("admin_pass", cfg.adminPass);
   prefs.putUInt("ap_ip", cfg.apIpU);
   prefs.putUChar("max_cli", cfg.maxCli);
+  prefs.putUChar("src_mode", cfg.srcMode);
   prefs.putBool("ap_only", cfg.apOnly);
   prefs.putBool("mine_only", cfg.mineOnly);
   prefs.putString("unit_name", cfg.unitName);
@@ -983,6 +995,9 @@ void connectSrc(int i) {
     return;
   }
   curSrc = i;
+  pickPending = false;
+  strongCand = -1;
+  strongHits = 0;
   WiFi.disconnect(false, false);
   delay(20);
   WiFi.begin(cfg.srcSsid[i].c_str(), cfg.srcPass[i].c_str());
@@ -998,6 +1013,36 @@ int nextSrc(int from) {
   return -1;
 }
 int firstSrc() { return nextSrc(MAX_SRC - 1); }  // mulai dari sumber 1
+
+int srcCount() {
+  int n = 0;
+  for (int i = 0; i < MAX_SRC; i++)
+    if (cfg.srcSsid[i].length()) n++;
+  return n;
+}
+bool strongestMode() { return cfg.srcMode == 1 && srcCount() > 1; }
+
+// Mulai mencari sumber dari awal. Mode prioritas: langsung sumber 1. Mode sinyal terkuat: pindai dulu,
+// lalu handleBgScan() menyambung ke sumber dengan sinyal terbaik (kalau pindai gagal: berurutan seperti biasa).
+void startSrcSearch() {
+  if (!strongestMode() || scanOwner != SCAN_IDLE) {
+    connectSrc(firstSrc());
+    return;
+  }
+  WiFi.disconnect(false, false);  // pindai gagal kalau STA sedang mencoba konek
+  delay(20);
+  staUp = false;
+  curSrc = -1;
+  attemptAt = millis();
+  WiFi.scanDelete();
+  if (WiFi.scanNetworks(true, false) == WIFI_SCAN_RUNNING) {
+    scanOwner = SCAN_BG;
+    pickPending = true;
+    Log.println("[STA] Memindai untuk memilih sumber dengan sinyal terkuat...");
+  } else {
+    connectSrc(firstSrc());
+  }
+}
 
 // Rantai: tanya gateway (kalau gateway juga repeater ini) daftar unit di atasnya.
 // Kalau ID kita ada di situ, berarti kita tersambung ke unit di belakang kita sendiri = loop.
@@ -1047,8 +1092,9 @@ void manageSta() {
   if (staLostEvt) {
     staLostEvt = false;
     if (staUp && WiFi.status() != WL_CONNECTED) {
-      Log.println("[STA] Sumber hilang, mulai lagi dari sumber utama");
-      connectSrc(firstSrc());
+      Log.println(strongestMode() ? "[STA] Sumber hilang, cari sumber dengan sinyal terkuat"
+                                  : "[STA] Sumber hilang, mulai lagi dari sumber utama");
+      startSrcSearch();
       return;
     }
   }
@@ -1060,8 +1106,11 @@ void manageSta() {
       connectSrc(nextSrc(curSrc));
       return;
     }
-    // Di sumber cadangan: pindai sesekali, kembali ke sumber yang lebih utama kalau terlihat
-    if (curSrc > 0 && scanOwner == SCAN_IDLE && millis() - lastPrimaryCheck > PRIMARY_CHECK_MS) {
+    // Mode prioritas, di sumber cadangan: pindai sesekali, kembali ke sumber yang lebih utama kalau terlihat.
+    // Mode sinyal terkuat: pindai sesekali, bandingkan sinyal semua sumber terdaftar.
+    bool strong = strongestMode();
+    if ((strong || curSrc > 0) && scanOwner == SCAN_IDLE &&
+        millis() - lastPrimaryCheck > (strong ? STRONG_CHECK_MS : PRIMARY_CHECK_MS)) {
       lastPrimaryCheck = millis();
       WiFi.scanDelete();
       if (WiFi.scanNetworks(true, false) == WIFI_SCAN_RUNNING) scanOwner = SCAN_BG;
@@ -1080,19 +1129,81 @@ void manageSta() {
   }
 }
 
-// Hasil pindai latar belakang: kalau sumber berprioritas lebih tinggi terlihat, pindah ke sana.
+// Hasil pindai latar belakang:
+// - memilih sumber saat mulai mencari (mode sinyal terkuat),
+// - mode sinyal terkuat: pindah kalau sumber lain jauh lebih kuat (>= STRONG_SWITCH_DB, STRONG_HITS kali berturut-turut),
+// - mode prioritas: kalau sumber berprioritas lebih tinggi terlihat, pindah ke sana.
 void handleBgScan() {
   if (scanOwner != SCAN_BG) return;
   int n = WiFi.scanComplete();
   if (n == WIFI_SCAN_RUNNING) return;
-  int best = -1;
-  for (int j = 0; j < curSrc && best < 0; j++) {
-    if (!cfg.srcSsid[j].length() || timeBefore(loopUntil[j]) || timeBefore(failUntil[j])) continue;
-    for (int i = 0; i < n; i++)
-      if (WiFi.SSID(i) == cfg.srcSsid[j] && WiFi.RSSI(i) > -80) { best = j; break; }
+  int rs[MAX_SRC];  // RSSI terbaik tiap sumber terdaftar (-127 = tidak terlihat)
+  for (int j = 0; j < MAX_SRC; j++) rs[j] = -127;
+  for (int i = 0; i < n; i++) {
+    String s = WiFi.SSID(i);
+    int r = WiFi.RSSI(i);
+    for (int j = 0; j < MAX_SRC; j++)
+      if (cfg.srcSsid[j].length() && s == cfg.srcSsid[j] && r > rs[j]) rs[j] = r;
   }
   WiFi.scanDelete();
   scanOwner = SCAN_IDLE;
+
+  if (pickPending) {
+    pickPending = false;
+    if (staUp) return;
+    // Sumber terkuat yang tidak diblokir karena loop; sumber yang baru gagal hanya dipakai kalau tidak ada pilihan lain
+    int best = -1;
+    for (int pass = 0; pass < 2 && best < 0; pass++)
+      for (int j = 0; j < MAX_SRC; j++) {
+        if (!cfg.srcSsid[j].length() || rs[j] <= -127 || timeBefore(loopUntil[j])) continue;
+        if (pass == 0 && timeBefore(failUntil[j])) continue;
+        if (best < 0 || rs[j] > rs[best]) best = j;
+      }
+    if (best >= 0) {
+      Log.printf("[STA] Sinyal terkuat: sumber %d \"%s\" (%d dBm)\n", best + 1, cfg.srcSsid[best].c_str(), rs[best]);
+      connectSrc(best);
+    } else {
+      Log.println("[STA] Tidak ada sumber terdaftar yang terlihat, coba berurutan");
+      connectSrc(firstSrc());
+    }
+    return;
+  }
+  if (!staUp || curSrc < 0) return;
+
+  if (strongestMode()) {
+    int cur = WiFi.RSSI();
+    int best = -1;
+    for (int j = 0; j < MAX_SRC; j++) {
+      if (j == curSrc || !cfg.srcSsid[j].length() || timeBefore(loopUntil[j]) || timeBefore(failUntil[j])) continue;
+      if (rs[j] < STRONG_MIN_RSSI || rs[j] < cur + STRONG_SWITCH_DB) continue;
+      if (best < 0 || rs[j] > rs[best]) best = j;
+    }
+    if (best < 0) {
+      strongCand = -1;
+      strongHits = 0;
+      return;
+    }
+    if (best == strongCand) strongHits++;
+    else {
+      strongCand = best;
+      strongHits = 1;
+    }
+    if (strongHits >= STRONG_HITS) {
+      Log.printf("[STA] Sumber %d \"%s\" lebih kuat (%d vs %d dBm), pindah ke sana\n", best + 1,
+                 cfg.srcSsid[best].c_str(), rs[best], cur);
+      connectSrc(best);
+    } else {
+      Log.printf("[STA] Sumber %d \"%s\" lebih kuat (%d vs %d dBm), dicek sekali lagi sebelum pindah\n", best + 1,
+                 cfg.srcSsid[best].c_str(), rs[best], cur);
+    }
+    return;
+  }
+
+  int best = -1;
+  for (int j = 0; j < curSrc && best < 0; j++) {
+    if (!cfg.srcSsid[j].length() || timeBefore(loopUntil[j]) || timeBefore(failUntil[j])) continue;
+    if (rs[j] > -80) best = j;
+  }
   if (best >= 0 && staUp) {
     Log.printf("[STA] Sumber %d \"%s\" terlihat lagi, pindah ke sana\n", best + 1, cfg.srcSsid[best].c_str());
     connectSrc(best);
@@ -1202,7 +1313,7 @@ void startWiFi() {
     Log.printf("[mDNS] http://%s.local\n", hostName().c_str());
   }
 
-  if (hasSrc()) connectSrc(firstSrc());
+  if (hasSrc()) startSrcSearch();
   else Log.println("[STA] Belum ada WiFi sumber, atur lewat panel web");
 }
 
@@ -1396,8 +1507,11 @@ Kunci pribadi = pemilik dompet. Reset pabrik TIDAK menghapusnya, tapi kalau chip
 Simpan cadangan di tempat aman dan jangan dibagikan.</small></details>
 <form id="fset" method="post" action="/save"><input type="hidden" name="csrf" value="%CSRF%"></form>
 <details class="card" id="d_wifi"><summary>📶 WiFi sumber</summary>
-<small>Dicoba berurutan. Kalau sumber 1 hilang, pindah ke sumber 2, lalu 3. Kembali ke sumber 1 otomatis kalau muncul lagi.
-Kosongkan SSID untuk menghapus sumber.</small>
+<small>Urutan prioritas: kalau sumber 1 hilang, pindah ke sumber 2, lalu 3, dan kembali ke sumber 1 otomatis kalau muncul lagi.
+Sinyal terkuat: pakai sumber terdaftar yang sinyalnya paling kuat. Sinyal dibandingkan tiap 3 menit, dan unit pindah hanya kalau
+sumber lain lebih kuat minimal 8 dB pada dua cek berturut-turut, supaya klien tidak sering terputus. Kosongkan SSID untuk menghapus sumber.</small>
+<label>Cara memilih sumber</label><select form="fset" name="src_mode" id="src_mode">
+<option value="0" %SM0%>Urutan prioritas (1, lalu 2, lalu 3)</option><option value="1" %SM1%>Sinyal terkuat</option></select>
 <h3>Sumber 1 (utama)</h3>
 <label>SSID</label><input form="fset" name="s1" id="s1" value="%S1%" maxlength="32" autocomplete="off" onfocus="tg(this)">
 <label>Password <small>(kosongkan = tetap, kalau SSID tidak diganti)</small></label>
@@ -1477,7 +1591,7 @@ function bars(r){return r>-55?'sangat kuat':r>-67?'kuat':r>-78?'sedang':'lemah'}
 function fmt(s){const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+' hari ':'')+h+' jam '+m+' mnt'}
 let tgt=$('s1');function tg(el){tgt.classList.remove('tg');tgt=el;el.classList.add('tg')}tg(tgt);
 async function st(){try{const j=await(await fetch('/status')).json();
-const r=[['WiFi sumber',j.sta?'<span class=ok>Terhubung</span> ke '+e(j.sta_ssid)+' (sumber '+j.src+')':'<span class=bad>Belum terhubung</span>'+(j.sta_ssid?' (mencoba '+e(j.sta_ssid)+')':' (belum diatur)')]];
+const r=[['WiFi sumber',j.sta?'<span class=ok>Terhubung</span> ke '+e(j.sta_ssid)+' (sumber '+j.src+(j.smode==1?', sinyal terkuat':'')+')':'<span class=bad>Belum terhubung</span>'+(j.sta_ssid?' (mencoba '+e(j.sta_ssid)+')':' (belum diatur)')]];
 if(j.sta)r.push(['Sinyal','<i class="dot '+sigC(j.rssi)+'"></i>'+j.rssi+' dBm ('+bars(j.rssi)+')'],['IP di jaringan sumber',j.sta_ip],['Gateway / DNS',j.gw+' / '+j.dns],['Kanal',j.ch]);
 if(j.chain)r.push(['Rantai di atas',e(j.chain)]);
 r.push(['Hotspot',e(j.ap_ssid)+' ('+j.ap_ip+')'],['Klien terhubung',j.clients+' / '+j.max_cli],['NAT',j.napt&&j.sta?'<span class=ok>Jalan</span>':'<span class=bad>Belum jalan</span>']);
@@ -1758,6 +1872,8 @@ static void fillPage(String &p, const String &txOpts) {
   p.replace("%WD_INT%", String(cfg.wdInt));
   p.replace("%WD_RC%", String(cfg.wdRc));
   p.replace("%WD_SW%", String(cfg.wdSw));
+  p.replace("%SM0%", cfg.srcMode == 0 ? "selected" : "");
+  p.replace("%SM1%", cfg.srcMode == 1 ? "selected" : "");
   p.replace("%WD_RS%", String(cfg.wdRs));
   p.replace("%UPD_URL%", htmlEsc(cfg.updUrl));
   p.replace("%UPD_AUTO%", String(cfg.updAuto));
@@ -1925,6 +2041,7 @@ void handleStatus() {
   j += "\"sta\":" + String(sta ? "true" : "false");
   j += ",\"sta_ssid\":\"" + jsonEsc(curSsid) + "\"";
   j += ",\"src\":" + String(curSrc + 1);
+  j += ",\"smode\":" + String(cfg.srcMode);
   j += ",\"rssi\":" + String(sta ? WiFi.RSSI() : 0);
   j += ",\"sta_ip\":\"" + WiFi.localIP().toString() + "\"";
   j += ",\"gw\":\"" + WiFi.gatewayIP().toString() + "\"";
@@ -2064,6 +2181,7 @@ void handleSave() {
   String adminPass = server.arg("admin_pass");
   String apIpS = server.arg("ap_ip");
   long maxCli = server.arg("max_cli").toInt();
+  long srcMode = server.hasArg("src_mode") ? server.arg("src_mode").toInt() : cfg.srcMode;
   bool apOnly = server.arg("ap_only") == "1";
   bool mineOnly = server.arg("mine_only") == "1";
   if (mineOnly) apOnly = false;  // tanpa hotspot, panel hanya bisa dibuka dari sisi sumber
@@ -2085,6 +2203,7 @@ void handleSave() {
   if (adminPass.length() && (adminPass.length() < 8 || adminPass == DEF_ADMIN_PASS))
     return saveFail("Password admin minimal 8 karakter dan bukan password bawaan.");
   if (maxCli < 1 || maxCli > MAX_CLI_LIMIT) return saveFail("Maksimal klien harus 1-10.");
+  if (srcMode < 0 || srcMode > 1) return saveFail("Cara memilih sumber tidak valid.");
   if (txPow < 8 || txPow > 84) return saveFail("Daya pancar tidak valid.");
   if (wdInt < 0 || wdInt > 3600 || (wdInt > 0 && wdInt < 10))
     return saveFail("Interval cek internet 10-3600 detik, atau 0 untuk mematikan.");
@@ -2137,6 +2256,7 @@ void handleSave() {
   bool nameChanged = unitName != cfg.unitName;
   bool txChanged = (uint8_t)txPow != cfg.txPow;
   bool passChanged = adminPass.length() && adminPass != cfg.adminPass;
+  bool modeChanged = (uint8_t)srcMode != cfg.srcMode;
   bool wdChanged = wdInt != (long)cfg.wdInt || wdRc != (long)cfg.wdRc || wdSw != (long)cfg.wdSw || wdRs != (long)cfg.wdRs;
 
   for (int i = 0; i < MAX_SRC; i++) {
@@ -2148,6 +2268,7 @@ void handleSave() {
   if (adminPass.length()) cfg.adminPass = adminPass;
   cfg.apIpU = (uint32_t)newAp;
   cfg.maxCli = (uint8_t)maxCli;
+  cfg.srcMode = (uint8_t)srcMode;
   cfg.apOnly = apOnly;
   cfg.mineOnly = mineOnly;
   cfg.unitName = unitName;
@@ -2202,11 +2323,11 @@ void handleSave() {
     }
     if (keep >= 0) {
       curSrc = keep;
-      lastPrimaryCheck = millis() - PRIMARY_CHECK_MS + 5000;  // segera cek sumber yang lebih utama
+      lastPrimaryCheck = millis() - (strongestMode() ? STRONG_CHECK_MS : PRIMARY_CHECK_MS) + 5000;  // segera cek
       Log.printf("[STA] Daftar sumber diubah, tetap di \"%s\" (sumber %d)\n", cfg.srcSsid[keep].c_str(), keep + 1);
     } else if (n > 0) {
       Log.println("[STA] Daftar sumber diubah, sambung ulang");
-      connectSrc(firstSrc());
+      startSrcSearch();
       reconnect = true;
     } else {
       WiFi.disconnect(false, false);
@@ -2214,6 +2335,14 @@ void handleSave() {
       Log.println("[STA] Semua WiFi sumber dihapus");
     }
     done += ", WiFi sumber";
+  }
+  if (modeChanged) {
+    strongCand = -1;
+    strongHits = 0;
+    if (!srcChanged && staUp)  // segera bandingkan sumber dengan cara yang baru (tanpa memutus klien sekarang)
+      lastPrimaryCheck = millis() - (strongestMode() ? STRONG_CHECK_MS : PRIMARY_CHECK_MS) + 5000;
+    Log.printf("[STA] Cara memilih sumber: %s\n", cfg.srcMode == 1 ? "sinyal terkuat" : "urutan prioritas");
+    done += ", cara memilih sumber";
   }
   if (passChanged) done += ", password admin";
   Log.printf("[CFG] Pengaturan disimpan tanpa restart%s\n", done.c_str());

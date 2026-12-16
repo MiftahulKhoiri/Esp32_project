@@ -460,6 +460,19 @@ void applyApNetwork(bool force) {
   }
   if (!force && (uint32_t)dns == curDns) return;
   curDns = (uint32_t)dns;
+  // Hanya DNS yang berubah: perbarui DNS di server DHCP yang sedang jalan, JANGAN softAPConfig().
+  // softAPConfig() menyalakan ulang server DHCP dan daftar sewanya hilang, lalu klien baru bisa diberi
+  // IP yang masih dipakai klien lama (IP bentrok, mis. Pi dan HP sama-sama 192.168.x.101).
+  esp_netif_t *apn = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  if (!force && apn) {
+    esp_netif_dns_info_t di = {};
+    di.ip.type = ESP_IPADDR_TYPE_V4;
+    di.ip.u_addr.ip4.addr = (uint32_t)dns;
+    if (esp_netif_set_dns_info(apn, ESP_NETIF_DNS_MAIN, &di) == ESP_OK) {
+      Log.printf("[AP] DNS klien -> %s (tanpa restart DHCP)\n", dns.toString().c_str());
+      return;
+    }
+  }
   WiFi.softAPConfig(apIp(), apIp(), AP_MASK, dhcpStart(), dns);
   naptOn = false;  // diaktifkan (ulang) oleh ensureNapt() setelah AP benar-benar jalan
   Log.printf("[AP] DNS klien -> %s\n", dns.toString().c_str());
@@ -1479,7 +1492,7 @@ r.push(['IP di jaringan sumber',j.sta?j.sta_ip:'-'],['IP hotspot (panel)',j.ap_i
 $('inf').innerHTML=r.map(x=>'<tr><td>'+x[0]+'</td><td>'+x[1]+'</td></tr>').join('');
 $('uu').innerHTML=j.upd_url?e(j.upd_url)+' <small>('+e(j.upd_via)+')</small>':'<small>belum ditemukan</small>';
 $('ur').innerHTML=e(j.pull_msg)+(j.pull_st=='dl'?' '+j.pull_pct+'%':'')+(j.pull_age>=0?' <small>('+fmt(j.pull_age)+' lalu)</small>':'');
-$('cl').innerHTML=j.cl.length?'<tr><td>Perangkat</td><td>IP</td><td>Sinyal</td></tr>'+j.cl.map(c=>'<tr><td><a href="#" class="cn" data-m="'+c.m+'" data-n="'+e(c.n||'')+'" onclick="clName(this);return false">'+(c.n?'<b>'+e(c.n)+'</b>':c.h?e(c.h):'<i>beri nama</i>')+' &#9999;&#65039;</a><br><small>'+c.m+'</small></td><td>'+(c.i||'-')+'</td><td>'+c.r+' dBm</td></tr>').join(''):'<tr><td>Belum ada klien</td></tr>'}catch(x){}}
+$('cl').innerHTML=j.cl.length?'<tr><td>Perangkat</td><td>IP</td><td>Sinyal</td></tr>'+j.cl.map(c=>'<tr><td><a href="#" class="cn" data-m="'+c.m+'" data-n="'+e(c.n||'')+'" onclick="clName(this);return false">'+(c.n?'<b>'+e(c.n)+'</b>':c.h?e(c.h):'<i>beri nama</i>')+' &#9999;&#65039;</a><br><small>'+c.m+'</small></td><td>'+(c.i||'-')+(c.d?'<br><small class=bad>'+(c.a?'bentrok':'bentrok?')+'</small>':'')+'</td><td>'+c.r+' dBm</td></tr>').join(''):'<tr><td>Belum ada klien</td></tr>'}catch(x){}}
 async function clName(a){const m=a.dataset.m;if(!await ask('&#9999;&#65039;','Nama perangkat',m+' - kosongkan lalu Simpan untuk menghapus nama.','Simpan',0,a.dataset.n))return;
 try{const r=await fetch('/clname',{method:'POST',headers:{'X-CSRF-Token':CSRF,'Content-Type':'application/x-www-form-urlencoded'},body:'mac='+encodeURIComponent(m)+'&nama='+encodeURIComponent($('m_v').value.trim())});const t=await r.text();if(!r.ok)throw t;toast('Nama disimpan');st()}catch(x){toast(typeof x=='string'?x:'Gagal menyimpan',1)}}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -1831,7 +1844,6 @@ String resetReasonStr() {
 // IP dicari berurutan: sewa DHCP aktif -> catatan event IP -> tabel ARP.
 String clientsJson() {
   wifi_sta_list_t list;
-  String j = "[";
   if (esp_wifi_ap_get_sta_list(&list) != ESP_OK) return "[]";
   esp_netif_pair_mac_ip_t pairs[ESP_WIFI_MAX_CONN_NUM];
   int n = list.num > ESP_WIFI_MAX_CONN_NUM ? ESP_WIFI_MAX_CONN_NUM : list.num;
@@ -1842,21 +1854,36 @@ String clientsJson() {
   esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
   if (ap && n) esp_netif_dhcps_get_clients_by_mac(ap, n, pairs);
   struct netif *apn = ap ? (struct netif *)esp_netif_get_netif_impl(ap) : nullptr;
+  // Urutan sumber IP: tabel ARP (IP yang benar-benar dipakai perangkat, satu IP hanya untuk satu MAC)
+  // -> sewa DHCP aktif -> catatan event IP. Hasil dari ARP ditandai "pasti" (a).
+  uint32_t ips[ESP_WIFI_MAX_CONN_NUM];
+  bool sure[ESP_WIFI_MAX_CONN_NUM];
+  char hosts[ESP_WIFI_MAX_CONN_NUM][33];
+  for (int i = 0; i < n; i++) {
+    const uint8_t *m = list.sta[i].mac;
+    uint32_t cached = cliLookup(m, hosts[i], sizeof(hosts[i]));
+    uint32_t ip = arpLookup(apn, m);
+    sure[i] = ip != 0;
+    if (!ip) ip = pairs[i].ip.addr;
+    if (!ip) ip = cached;
+    if (ip && ip != cached) cliRemember(m, ip, nullptr);
+    ips[i] = ip;
+  }
   Preferences np;
   bool npOk = n && np.begin("cln", false);
+  String j = "[";
   for (int i = 0; i < n; i++) {
-    char mac[18], host[33];
+    char mac[18];
     const uint8_t *m = list.sta[i].mac;
     snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
-    uint32_t ip = pairs[i].ip.addr;
-    uint32_t cached = cliLookup(m, host, sizeof(host));
-    if (!ip) ip = cached;
-    if (!ip) ip = arpLookup(apn, m);
-    if (ip && ip != cached) cliRemember(m, ip, nullptr);
+    bool dup = false;  // IP sama dengan klien lain -> ditandai bentrok di panel
+    for (int k = 0; k < n && ips[i]; k++)
+      if (k != i && ips[k] == ips[i]) dup = true;
     String nm = npOk ? np.getString(cliKey(m).c_str(), "") : String("");
     if (i) j += ",";
-    j += "{\"m\":\"" + String(mac) + "\",\"i\":\"" + (ip ? IPAddress(ip).toString() : String("")) +
-         "\",\"r\":" + String(list.sta[i].rssi) + ",\"h\":\"" + String(host) + "\",\"n\":\"" + nm + "\"}";
+    j += "{\"m\":\"" + String(mac) + "\",\"i\":\"" + (ips[i] ? IPAddress(ips[i]).toString() : String("")) +
+         "\",\"r\":" + String(list.sta[i].rssi) + ",\"h\":\"" + String(hosts[i]) + "\",\"n\":\"" + nm +
+         "\",\"d\":" + String(dup ? 1 : 0) + ",\"a\":" + String(sure[i] ? 1 : 0) + "}";
   }
   if (npOk) np.end();
   return j + "]";
